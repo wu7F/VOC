@@ -49,15 +49,22 @@
 
   function currentSnapshot(state) {
     if (!state) return null;
-    return state.view === 'Wayfair' ? state.wayfairSnapshot : state.snapshot;
+    if (state.view === 'Wayfair') return state.wayfairSnapshot;
+    if (state.view === 'Independent') return state.independentSnapshot;
+    return state.snapshot;
   }
 
   function snapshotPlatform(snapshot) {
+    if (snapshot && snapshot.platform === 'Independent') return 'Independent';
     return snapshot && snapshot.platform === 'Wayfair' ? 'Wayfair' : 'Amazon';
   }
 
   function isWayfairSnapshot(snapshot) {
     return snapshotPlatform(snapshot) === 'Wayfair';
+  }
+
+  function isIndependentSnapshot(snapshot) {
+    return snapshotPlatform(snapshot) === 'Independent';
   }
 
   function matchesSkuSearch(sku, query) {
@@ -1065,6 +1072,65 @@
     return h;
   }
 
+  function renderIndependentHtml(snapshot) {
+    if (!snapshot || snapshot.ok === false) {
+      return '<div class="warnbox">' + esc((snapshot && snapshot.error) || '独立站数据暂不可用') + '</div>';
+    }
+    var months = Array.isArray(snapshot.months) ? snapshot.months : [];
+    var data = snapshot.independent || {};
+    var totals = data.total || {};
+    var skuRows = Array.isArray(data.sku_month) ? data.sku_month : [];
+    var reasons = data.reasons && Array.isArray(data.reasons.field_items)
+      ? data.reasons.field_items : [];
+    var totalSales = 0, totalReturns = 0;
+    months.forEach(function (month) {
+      var cell = totals[month] || {};
+      if (cell.denominator !== null && cell.denominator !== undefined) totalSales += Number(cell.denominator) || 0;
+      if (cell.numerator !== null && cell.numerator !== undefined) totalReturns += Number(cell.numerator) || 0;
+    });
+    var rate = totalSales > 0 ? totalReturns * 100 / totalSales : null;
+    var h = '<div class="kpis">' +
+      '<div class="kpi"><small>独立站销量合计</small><strong>' + fmtUnits(totalSales) + '</strong><span>有效订单行数</span></div>' +
+      '<div class="kpi"><small>独立站售后合计</small><strong>' + fmtUnits(totalReturns) + '</strong><span>有效售后行数</span></div>' +
+      '<div class="kpi"><small>独立站售后率</small><strong>' + fmtRate(rate) + '</strong><span>按自然月汇总，缺销量月份留空</span></div></div>';
+    h += '<div class="matrix-summary"><strong>独立站概览</strong> · 每行订单计 1 · 日期按 Asia/Taipei 归入自然月</div>';
+    h += '<table class="hm"><thead><tr><th>SKU</th>' + months.map(function (m) { return '<th>' + monthLabel(m) + '</th>'; }).join('') + '<th>累计销量</th></tr></thead><tbody>';
+    var skus = [];
+    skuRows.forEach(function (row) { if (skus.indexOf(row.sku) < 0) skus.push(row.sku); });
+    skus.forEach(function (sku) {
+      h += '<tr><td class="n">' + esc(sku) + '</td>';
+      months.forEach(function (month) {
+        var cell = null;
+        skuRows.forEach(function (row) { if (row.sku === sku && row.month === month) cell = row; });
+        if (!cell || cell.denominator === null || cell.denominator === undefined) {
+          h += '<td class="rate-na">—</td>';
+        } else {
+          h += '<td><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + fmtUnits(cell.numerator) + '/' + fmtUnits(cell.denominator) + '</small></td>';
+        }
+      });
+      var cumulative = 0;
+      skuRows.forEach(function (row) { if (row.sku === sku && row.denominator !== null && row.denominator !== undefined) cumulative += Number(row.denominator) || 0; });
+      h += '<td style="font-weight:600">' + fmtUnits(cumulative) + '</td></tr>';
+    });
+    if (!skus.length) h += '<tr><td colspan="' + (months.length + 2) + '" class="nac">暂无有效 SKU</td></tr>';
+    h += '</tbody></table><div class="leg"><span>单元格显示 售后记录/销量分母</span><span>— 表示该月没有销量，售后率不按 0% 计算</span></div>';
+    h += '<div class="card"><h3>售后原因</h3>';
+    if (!reasons.length) {
+      h += '<p class="nac">暂无可归因的售后原因。</p>';
+    } else {
+      h += '<table class="sk"><thead><tr><th>SKU</th><th>月份</th><th>原因</th><th>次数</th><th>占比</th></tr></thead><tbody>';
+      reasons.forEach(function (item) {
+        h += '<tr><td>' + esc(item.sku) + '</td><td>' + esc(item.month) + '</td><td>' + esc(item.category || '未注明') + '</td><td>' + fmtUnits(item.count) + '</td><td>' + fmtRate(item.share) + '</td></tr>';
+      });
+      h += '</tbody></table>';
+    }
+    h += '</div>';
+    if (Array.isArray(snapshot.diagnostics) && snapshot.diagnostics.length) {
+      h += '<div class="diag"><strong>数据诊断</strong><ul>' + snapshot.diagnostics.map(function (d) { return '<li>' + esc(d.message || '') + '</li>'; }).join('') + '</ul></div>';
+    }
+    return h;
+  }
+
   function renderLineChartHtml(series, months, opts) {
     opts = opts || {};
     var W = 620, H = 250, L = 46, R = 14, T = 16, B = 30;
@@ -1661,6 +1727,8 @@
       error: null,
       wayfairSnapshot: null,
       wayfairError: null,
+      independentSnapshot: null,
+      independentError: null,
       fetchSeq: 0
     };
     var navEl = document.getElementById('nav');
@@ -1815,18 +1883,14 @@
     }
 
     function activeError() {
-      return state.view === 'Wayfair' ? state.wayfairError : state.error;
+      if (state.view === 'Wayfair') return state.wayfairError;
+      if (state.view === 'Independent') return state.independentError;
+      return state.error;
     }
 
     function render() {
       unpinProductTip();
       navEl.innerHTML = renderNavHtml(state);
-      if (state.view === 'Independent') {
-        bannerEl.innerHTML = '';
-        staleEl.innerHTML = '';
-        mainEl.innerHTML = '<div class="warnbox">独立站尚未接入</div>';
-        return;
-      }
       var snap = activeSnapshot();
       var err = activeError();
       if (!snap) {
@@ -1842,7 +1906,9 @@
         }
         return;
       }
-      bannerEl.innerHTML = renderBannerHtml(snap);
+      bannerEl.innerHTML = state.view === 'Independent'
+        ? '<span class="live"><i></i><span>独立站只读实时聚合</span></span>'
+        : renderBannerHtml(snap);
       if (err) {
         staleEl.innerHTML = renderStaleHtml(
           (err.last_success_at || snap.last_success_at || snap.fetched_at),
@@ -1850,6 +1916,10 @@
         );
       } else {
         staleEl.innerHTML = '';
+      }
+      if (state.view === 'Independent') {
+        mainEl.innerHTML = renderIndependentHtml(snap);
+        return;
       }
       var content = state.shop ?
         renderDetailHtml(snap, state) :
@@ -2025,9 +2095,31 @@
         });
     }
 
+    function fetchIndependent(refresh) {
+      var seq = ++state.fetchSeq;
+      fetch(refresh ? '/api/bitable/independent?refresh=1' : '/api/bitable/independent')
+        .then(handleResponse)
+        .then(function (snap) {
+          if (seq !== state.fetchSeq || state.view !== 'Independent') return;
+          if (snap.platform !== 'Independent') throw new Error('独立站尚未接入：平台数据不匹配');
+          if (snap.ok !== true) throw new Error('独立站尚未接入：' + (snap.error || '独立站数据状态异常'));
+          state.independentSnapshot = snap;
+          state.independentError = snap.stale || snap.error ? {
+            message: snap.error || '数据已过期，显示上次成功数据',
+            last_success_at: snap.last_success_at || snap.fetched_at || null
+          } : null;
+          render();
+        })
+        .catch(function (err) {
+          if (seq !== state.fetchSeq || state.view !== 'Independent') return;
+          state.independentError = { message: (err && err.message) ? err.message : '独立站尚未接入' };
+          render();
+        });
+    }
+
     function fetchActive(refresh) {
       if (state.view === 'Wayfair') return fetchWayfair(refresh);
-      if (state.view === 'Independent') return;
+      if (state.view === 'Independent') return fetchIndependent(refresh);
       return fetchAmazon(refresh);
     }
 
@@ -2227,6 +2319,7 @@
       renderDetailHtml: renderDetailHtml,
       renderLineChartHtml: renderLineChartHtml,
       renderAftersaleHtml: renderAftersaleHtml,
+      renderIndependentHtml: renderIndependentHtml,
       renderReasonsHtml: renderReasonsHtml,
       renderReasonPieHtml: renderReasonPieHtml,
       aggregateProductMonths: aggregateProductMonths,
