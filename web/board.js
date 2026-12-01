@@ -194,6 +194,96 @@
     return out;
   }
 
+  /* Amazon 合计行月度下钻：按 SKU 汇总所选月份（Team 1/2/3，排除 T01） */
+  function aggregateAmazonSkuMonths(snapshot) {
+    if (isWayfairSnapshot(snapshot)) {
+      return { connected: false, catalog_available: false, items: [], names: Object.create(null) };
+    }
+    var connected = !!(snapshot && snapshot.aftersale && snapshot.aftersale.connected);
+    var catalogAvailable = Array.isArray(snapshot && snapshot.products);
+    var names = Object.create(null);
+    var skuMap = Object.create(null);
+    var order = [];
+
+    function initSku(sku) {
+      if (!skuMap[sku]) {
+        var rec = { sku: sku, months: {} };
+        skuMap[sku] = rec;
+        order.push(sku);
+      }
+      return skuMap[sku];
+    }
+
+    if (catalogAvailable) {
+      snapshot.products.forEach(function (product) {
+        if (!product || product.t01 === true || !product.sku) return;
+        var sku = String(product.sku);
+        initSku(sku);
+        names[sku] = product.display_name || '';
+      });
+    }
+
+    var allowedMonths = (snapshot && Array.isArray(snapshot.months)) ? snapshot.months.slice() : [];
+    function monthAllowed(month) {
+      return allowedMonths.indexOf(month) >= 0;
+    }
+
+    var required = ['Team 1', 'Team 2', 'Team 3'];
+    var accounts = Object.create(null);
+    if (Array.isArray(snapshot && snapshot.teams)) {
+      snapshot.teams.forEach(function (t) {
+        if (!t || required.indexOf(t.name) < 0) return;
+        (Array.isArray(t.shops) ? t.shops : []).forEach(function (shop) {
+          var acc = shop && shop.account;
+          if (acc) accounts[acc] = true;
+        });
+      });
+    }
+
+    if (!connected) {
+      return { connected: connected, catalog_available: catalogAvailable, items: order.map(function (sku) { return skuMap[sku]; }), names: names };
+    }
+
+    var rows = (snapshot && snapshot.aftersale && snapshot.aftersale.sku_store_month) || [];
+    function isValidCount(val) {
+      return typeof val === 'number' && isFinite(val) && val >= 0;
+    }
+    rows.forEach(function (r) {
+      if (!r) return;
+      var acc = r.account || r.store;
+      if (!acc || !accounts[acc]) return;
+      var sku = r.sku;
+      var month = r.month;
+      if (!sku || !month) return;
+      sku = String(sku);
+      month = String(month);
+      if (!monthAllowed(month)) return;
+      if (!skuMap[sku]) return;
+      var skuRec = skuMap[sku];
+      if (!isValidCount(r.numerator) || !isValidCount(r.denominator)) {
+        if (!skuRec.months[month]) {
+          skuRec.months[month] = { numerator: null, denominator: null, rate: null };
+        } else {
+          skuRec.months[month].numerator = null;
+          skuRec.months[month].denominator = null;
+          skuRec.months[month].rate = null;
+        }
+        return;
+      }
+      if (!skuRec.months[month]) {
+        skuRec.months[month] = { numerator: 0, denominator: 0, rate: null };
+      }
+      var m = skuRec.months[month];
+      if (m.numerator === null || m.denominator === null) return;
+      m.numerator += Number(r.numerator);
+      m.denominator += Number(r.denominator);
+      m.rate = m.denominator > 0 ? m.numerator / m.denominator * 100 : null;
+    });
+
+    var items = order.map(function (sku) { return skuMap[sku]; });
+    return { connected: connected, catalog_available: catalogAvailable, items: items, names: names };
+  }
+
   function renderBannerHtml(snapshot) {
     if (!snapshot) return '<span class="live"><i></i><span>暂无数据</span></span>';
     var time = isoClock(snapshot.fetched_at || snapshot.last_success_at);
@@ -611,6 +701,128 @@
     return h;
   }
 
+  function renderAmazonMonthDetailHtml(snapshot, state) {
+    state = state || {};
+    if (isWayfairSnapshot(snapshot)) return '';
+    var month = state.amazonMonth;
+    var aggregated = aggregateAmazonSkuMonths(snapshot);
+    var months = (snapshot && Array.isArray(snapshot.months)) ? snapshot.months.slice() : [];
+    var totalAgg = aggregateAmazonTotal(snapshot);
+    var h = '<div class="amazon-month-detail">';
+    h += '<div class="crumb"><button type="button" data-bind="amazon-back">← 返回矩阵</button>' +
+      '<span>/</span><span>Amazon 合计</span><span>/</span><b>' + esc(month || '') + '</b></div>';
+    h += '<div class="chips">' + months.map(function (m) {
+      var known = !!(totalAgg && totalAgg.months && totalAgg.months[m] && totalAgg.months[m].known);
+      return '<button type="button" data-bind="amazon-month" data-month="' + esc(m) + '" class="' +
+        (m === month ? 'on' : '') + '"' + (known ? '' : ' disabled') + '>' + esc(m) + '</button>';
+    }).join('') + '</div>';
+    h += '<div class="product-intro">同一 SKU 合并 Amazon 各店数据；售后率按合并后的记录数和销量计算。' +
+      '展示月份：' + esc(months.join('、')) + '。</div>';
+    if (!aggregated.connected) {
+      h += '<div class="warnbox">售后分子和原因尚未接入多维表格，售后率显示“—”，不按 0% 计算。</div>';
+      h += '</div>';
+      return h;
+    }
+    if (!aggregated.catalog_available) {
+      h += '<div class="warnbox">产品目录尚未接入，无法展示产品明细。</div>';
+      h += '</div>';
+      return h;
+    }
+    var candidates = aggregated.items.filter(function (item) {
+      var rec = item.months[month];
+      return rec && rec.numerator !== null && rec.numerator > 0;
+    });
+    var selected = null;
+    if (state.amazonSku) {
+      candidates.forEach(function (item) {
+        if (String(item.sku) === String(state.amazonSku)) selected = item;
+      });
+    }
+    h += '<div class="amazon-month-cols">';
+    h += '<div class="amazon-month-list"><h3>' + esc(month || '') + ' 有售后的产品</h3>';
+    if (!candidates.length) {
+      h += '<div class="warnbox">该月没有可展示的售后产品记录。</div>';
+    } else {
+      h += '<ul class="amazon-sku-list">';
+      candidates.forEach(function (item) {
+        var name = aggregated.names[item.sku];
+        var displayName = (name && name !== item.sku) ? name : item.sku;
+        var isOn = selected && String(selected.sku) === String(item.sku);
+        var rec = item.months[month];
+        var numText = rec && rec.numerator !== null ? fmtUnits(rec.numerator) : '—';
+        var denText = rec && rec.denominator !== null ? fmtUnits(rec.denominator) : '—';
+        var rateText = rec && rec.rate !== null && rec.rate !== undefined ? fmtRate(rec.rate) : '—';
+        h += '<li><button type="button" data-bind="amazon-sku" data-sku="' + esc(item.sku) + '" aria-pressed="' +
+          (isOn ? 'true' : 'false') + '" class="' + (isOn ? 'on' : '') + '">' +
+          '<span class="amazon-sku-name">' + esc(displayName) + '</span>' +
+          '<span class="amazon-sku-code">' + esc(item.sku) + '</span>' +
+          '<span class="amazon-sku-metrics">售后记录 ' + numText + ' 条 · 销量 ' + denText + ' · 售后率 ' + rateText + '</span>' +
+          '</button></li>';
+      });
+      h += '</ul>';
+    }
+    h += '</div>';
+    h += '<div class="amazon-month-detail-panel">';
+    if (!selected) {
+      h += '<div class="warnbox">请选择产品查看该月售后原因与月度售后率。</div>';
+    } else {
+      var selName = aggregated.names[selected.sku];
+      var selDisplay = (selName && selName !== selected.sku) ? selName + '（' + selected.sku + '）' : selected.sku;
+      var selRec = selected.months[month];
+      h += '<div class="card"><h3>' + esc(selDisplay) + ' · ' + esc(month || '') + ' 售后原因</h3>';
+      h += '<p>跨店铺合计 · ' + esc(month || '') + ' · 售后记录 ' + fmtUnits(selRec ? selRec.numerator : null) +
+        ' 条 / 售后有效销量分母 ' + fmtUnits(selRec ? selRec.denominator : null) +
+        ' · 售后率 ' + fmtRate(selRec ? selRec.rate : null) + '</p>';
+      var reasons = snapshot.aftersale && snapshot.aftersale.reasons;
+      var reasonAgg = aggregateProductReasons(snapshot, selected.sku, month);
+      var subcategoryItems = (reasonAgg.subcategory_items || []).map(function (c) {
+        return {
+          account: '__amazon_total__',
+          sku: selected.sku,
+          month: month,
+          category: c.category,
+          subcategory: c.subcategory,
+          count: c.count,
+          share: c.share
+        };
+      });
+      h += renderReasonSectionHtml({
+        snapshot: snapshot,
+        account: '__amazon_total__',
+        sku: selected.sku,
+        month: month,
+        reasons: reasons,
+        connected: reasonAgg.connected,
+        parentItems: reasonAgg.items || [],
+        subcategoryItems: subcategoryItems,
+        fieldItems: reasonAgg.field_items || []
+      });
+      h += '</div>';
+      h += '<div class="card"><h3>' + esc(selDisplay) + ' 月度售后率</h3>';
+      var values = months.map(function (m) {
+        var rec = selected.months[m];
+        return rec && rec.rate !== null && rec.rate !== undefined ? rec.rate : null;
+      });
+      var series = [{ name: selected.sku, color: color(0), values: values }];
+      h += '<div class="chart" data-chart="rate">' +
+        renderLineChartHtml(series, months, { fmt: fmtRate, mark: months.indexOf(month), label: selDisplay + ' 月度售后率折线图' }) +
+        '</div>';
+      h += '<div class="product-table-wrap"><table class="product-month-table"><thead><tr><th>月份</th><th>售后记录</th><th>售后有效销量分母</th><th>售后率</th></tr></thead><tbody>';
+      months.forEach(function (m) {
+        var rec = selected.months[m];
+        var num = rec && rec.numerator !== null ? rec.numerator : '—';
+        var den = rec && rec.denominator !== null ? rec.denominator : '—';
+        var rate = rec && rec.rate !== null && rec.rate !== undefined ? fmtRate(rec.rate) : '—';
+        h += '<tr><td>' + esc(m) + '</td><td>' + num + '</td><td>' + den + '</td><td>' + rate + '</td></tr>';
+      });
+      h += '</tbody></table></div>';
+      h += '<p class="tip-note">占比按原因次数计算；售后分子仍每条记录计1。分母为0或未知时售后率为—，折线留空。</p>';
+      h += '</div>';
+    }
+    h += '</div></div></div>';
+    return h;
+  }
+
   function renderMatrixHtml(snapshot, state) {
     state = state || {};
     if (!snapshot || snapshot.ok === false) return '<div class="warnbox">没有可用数据</div>';
@@ -662,6 +874,10 @@
       h += renderProductMonthsHtml(snapshot, state);
       return h;
     }
+    if (state.view === 'all' && !wayfair && state.amazonMonth) {
+      h += renderAmazonMonthDetailHtml(snapshot, state);
+      return h;
+    }
     var summaryTitle = state.view === 'all' ? 'Amazon 概览' : (wayfair ? 'Wayfair 概览' : esc(state.view));
     h += '<div class="matrix-summary"><strong>' + summaryTitle +
       '</strong> · 产品销量分母：' + fmtUnits(totalKnown) +
@@ -682,7 +898,7 @@
         } else {
           var tip = 'Amazon 合计 ' + m + '：售后件数 ' + cell.numerator + ' / 售后有效销量分母 ' + cell.denominator +
             '（仅 Team 1/2/3 售后有效销量，排除 T01）';
-          h += '<td data-month="' + esc(m) + '" title="' + esc(tip) + '"><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + cell.numerator + '/' + cell.denominator + '</small></td>';
+          h += '<td data-month="' + esc(m) + '" title="' + esc(tip) + '"><button type="button" data-bind="amazon-month" data-month="' + esc(m) + '" aria-label="' + esc('Amazon 合计 ' + m + ' 售后率 ' + fmtRate(cell.rate) + '，查看产品明细') + '"><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + cell.numerator + '/' + cell.denominator + '</small></button></td>';
         }
       });
       var cum = amazonTotal && amazonTotal.cumulative;
@@ -1437,6 +1653,8 @@
       selectedSku: null,
       skuSearch: '',
       matrixMode: 'store',
+      amazonMonth: null,
+      amazonSku: null,
       productPage: 1,
       productQuery: '',
       snapshot: null,
@@ -1719,6 +1937,19 @@
           }
           state.snapshot = snap;
           reconcileSelectedSku(snap, state);
+          if (state.amazonMonth && (!Array.isArray(snap.months) || snap.months.indexOf(state.amazonMonth) < 0)) {
+            state.amazonMonth = null;
+            state.amazonSku = null;
+          }
+          if (state.amazonMonth) {
+            var agg = aggregateAmazonSkuMonths(snap);
+            var stillValid = false;
+            agg.items.forEach(function (item) {
+              var rec = item.months[state.amazonMonth];
+              if (state.amazonSku && String(item.sku) === String(state.amazonSku) && rec && rec.numerator !== null && rec.numerator > 0) stillValid = true;
+            });
+            if (!stillValid) state.amazonSku = null;
+          }
           if (!state.shop && !state.selectedSku && snap.teams.length) {
             var firstShop = snap.teams[0].shops && snap.teams[0].shops[0];
             if (firstShop && firstShop.skus && firstShop.skus.length) {
@@ -1856,6 +2087,8 @@
         state.matrixMode = newMode;
         state.shop = null;
         state.month = null;
+        state.amazonMonth = null;
+        state.amazonSku = null;
         state.productPage = 1;
         state.productQuery = '';
         unpinProductTip();
@@ -1874,6 +2107,8 @@
         state.view = newView;
         state.shop = null;
         state.month = null;
+        state.amazonMonth = null;
+        state.amazonSku = null;
         state.selectedSku = null;
         state.skuSearch = '';
         state.productPage = 1;
@@ -1883,7 +2118,48 @@
         fetchActive(false);
         return;
       }
+      if (bind === 'amazon-month') {
+        if (state.view !== 'all' || state.matrixMode === 'product') return;
+        var snapForMonth = activeSnapshot();
+        if (!snapForMonth || isWayfairSnapshot(snapForMonth)) return;
+        var clickedMonth = el.getAttribute('data-month');
+        if (!Array.isArray(snapForMonth.months) || snapForMonth.months.indexOf(clickedMonth) < 0) return;
+        var totalForMonth = aggregateAmazonTotal(snapForMonth);
+        if (!totalForMonth || !totalForMonth.months || !totalForMonth.months[clickedMonth] ||
+          !totalForMonth.months[clickedMonth].known) return;
+        state.amazonMonth = clickedMonth;
+        state.amazonSku = null;
+        state.shop = null;
+        state.month = null;
+        unpinProductTip();
+        render();
+        return;
+      }
+      if (bind === 'amazon-sku') {
+        if (state.view !== 'all' || state.matrixMode !== 'store' || !state.amazonMonth) return;
+        var snapForSku = activeSnapshot();
+        if (!snapForSku || isWayfairSnapshot(snapForSku)) return;
+        var forgedSku = el.getAttribute('data-sku');
+        var agg = aggregateAmazonSkuMonths(activeSnapshot());
+        var valid = false;
+        agg.items.forEach(function (item) {
+          var rec = item.months[state.amazonMonth];
+          if (String(item.sku) === String(forgedSku) && rec && rec.numerator !== null && rec.numerator > 0) valid = true;
+        });
+        if (!valid) return;
+        state.amazonSku = forgedSku;
+        render();
+        return;
+      }
+      if (bind === 'amazon-back') {
+        state.amazonMonth = null;
+        state.amazonSku = null;
+        render();
+        return;
+      }
       if (bind === 'matrix-cell') {
+        state.amazonMonth = null;
+        state.amazonSku = null;
         state.shop = el.getAttribute('data-shop');
         state.month = el.getAttribute('data-month');
         state.skuSearch = '';
@@ -1916,6 +2192,8 @@
         if (action === 'back') {
           state.shop = null;
           state.month = null;
+          state.amazonMonth = null;
+          state.amazonSku = null;
           state.skuSearch = '';
           render();
         } else if (action === 'refresh' || action === 'retry') {
@@ -1954,7 +2232,9 @@
       aggregateProductMonths: aggregateProductMonths,
       renderProductMonthsHtml: renderProductMonthsHtml,
       aggregateProductReasons: aggregateProductReasons,
-      renderProductReasonTooltipHtml: renderProductReasonTooltipHtml
+      renderProductReasonTooltipHtml: renderProductReasonTooltipHtml,
+      aggregateAmazonSkuMonths: aggregateAmazonSkuMonths,
+      renderAmazonMonthDetailHtml: renderAmazonMonthDetailHtml
     };
   }
 })();
