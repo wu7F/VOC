@@ -2112,7 +2112,9 @@
         })
         .catch(function (err) {
           if (seq !== state.fetchSeq || state.view !== 'Independent') return;
-          state.independentError = { message: (err && err.message) ? err.message : '独立站尚未接入' };
+          var message = (err && err.message) ? err.message : '数据读取失败';
+          if (message.indexOf('独立站') < 0) message = '独立站尚未接入：' + message;
+          state.independentError = { message: message };
           render();
         });
     }

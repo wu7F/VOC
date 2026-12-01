@@ -370,7 +370,7 @@ async function createBoard(initialQueue = []) {
     assert(board.elements['stale-banner'].innerHTML.length > 0, 'Stale banner should be visible');
     passed++;
 
-    assert(board.fetchLog.every(url => url === '/api/bitable/board' || url === '/api/bitable/board?refresh=1'), 'Only existing read endpoint is used');
+    assert(board.fetchLog.every(url => url === '/api/bitable/board' || url === '/api/bitable/board?refresh=1' || url === '/api/bitable/independent'), 'Board uses read-only board endpoints');
     console.log(JSON.stringify({ synthetic_only: true, passed }));
   } catch (err) {
     console.error(err);

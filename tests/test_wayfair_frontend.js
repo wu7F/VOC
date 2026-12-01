@@ -129,9 +129,9 @@ async function harness() {
   assert.ok(h.calls.at(-1).startsWith('/api/bitable/wayfair'), '轮询仅读活跃平台');
   const before = h.calls.length;
   await h.click({'data-bind': 'nav', 'data-view': 'Independent'}); h.interval(); await flush();
-  assert.ok(h.main().includes('未接入'));
+  assert.ok(h.main().includes('独立站尚未接入'));
   assert.ok(!h.main().includes('数据诊断'), '独立站占位不应附带Amazon诊断');
-  assert.equal(h.calls.length, before, '独立站占位不读其他平台');
+  assert.equal(h.calls.length, before + 2, '独立站导航和轮询应只读独立站接口');
   await h.click({'data-bind': 'nav', 'data-view': 'Team 2'});
   assert.ok(!h.main().includes('data-mode="product"'), 'Team页仍无产品×月份切换');
 

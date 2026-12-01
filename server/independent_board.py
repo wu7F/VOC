@@ -240,7 +240,7 @@ def _build(token, app_id, app_secret, now, http=None):
         "source": {"table_name": "独立站销量与售后", "sales_table_id": SALES_TABLE,
                     "aftersale_table_id": AFTERSALE_TABLE, "sales_row_count": len(sales),
                     "aftersale_row_count": len(returns), "sales_page_count": sales_pages,
-                    "aftersale_page_count": return_pages, "sales_invalid_rows": sales_invalid_rows,
+                    "aftersale_page_count": return_pages, "sales_invalid_rows": invalid_sales_rows,
                     "aftersale_invalid_rows": invalid_return_rows},
         "teams": [{"name": "Independent", "shops": [shop], "unpaired_units": 0,
                    "unpaired_skus": [], "unpaired": {"known_qty": 0, "has_unknown": False, "skus": []}}],
@@ -265,11 +265,16 @@ def get_board(app_id, app_secret, *, refresh=False, now_fn=None, http=None, cach
         entry = cache.get(key)
         if not refresh and entry and time.time() < entry["expires"]:
             return copy.deepcopy(entry["snapshot"])
+        previous = copy.deepcopy(entry["snapshot"]) if entry and entry.get("snapshot") else None
         try:
             token = feishu.get_tenant_token(app_id, app_secret)
             snapshot = _build(token, app_id, app_secret, now, http=http)
         except Exception as exc:
             snapshot = _empty(now.isoformat(), "独立站数据加载失败：%s" % str(exc)[:180])
+        if not snapshot.get("ok") and previous is not None:
+            previous["stale"] = True
+            previous["error"] = snapshot.get("error") or "独立站源表刷新失败，显示上次成功数据。"
+            return previous
         if snapshot.get("ok"):
             cache[key] = {"snapshot": copy.deepcopy(snapshot), "expires": time.time() + _TTL}
         return snapshot
