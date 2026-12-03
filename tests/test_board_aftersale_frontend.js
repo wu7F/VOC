@@ -167,11 +167,11 @@ ok(detailHtml.includes('<td>2026-04</td><td>5</td><td>50</td><td>10.00%</td>'),
   ok(detailHtml.includes('PAIRED-SKU-1'), '详情页应显示选中 SKU 月度售后率');
   ok(detailHtml.includes('破损损坏') && detailHtml.includes('功能故障') && detailHtml.includes('40.00%') && detailHtml.includes('60.00%'), '原因卡应展示已聚合类别及占比');
   ok(!detailHtml.includes('原文数据访问受限'), '实时聚合成功时不应显示权限失败空态');
-  ok(!detailHtml.includes('99'), '其他SKU的原因不得混入当前SKU结果');
+  ok(!detailHtml.includes('未注明原因'), '其他SKU的原因不得混入当前SKU结果');
   ok(!detailHtml.includes('售后分子和原因尚未接入多维表格，售后率显示'),
     'confirmed snapshot detail must not retain the old after-sale-unavailable placeholder');
   const skuRow = detailHtml.match(/<tr[^>]*data-bind="sku-row"[\s\S]*?<\/tr>/);
-  ok(skuRow && skuRow[0].includes('<td>5</td><td>10.00%</td>'),
+  ok(skuRow && /<td>5<\/td><td class="rate-emphasis">10\.00%/.test(skuRow[0]),
     'SKU table after-sale numerator and rate must match selected store/month/SKU snapshot row');
 
   // Missing snapshot SKU rows stay unknown, never silently become zero.
@@ -181,12 +181,22 @@ ok(detailHtml.includes('<td>2026-04</td><td>5</td><td>50</td><td>10.00%</td>'),
   await missingSkuBoard.click({ 'data-bind': 'matrix-cell', 'data-shop': 'xingshan_US', 'data-month': '2026-04' });
   const missingSkuDetail = missingSkuBoard.elements.main.innerHTML;
   const missingSkuRow = missingSkuDetail.match(/<tr[^>]*data-bind="sku-row"[\s\S]*?<\/tr>/);
-  ok(missingSkuRow && /<td>—<\/td><td>—<\/td>/.test(missingSkuRow[0]),
+  ok(missingSkuRow && /<td>—<\/td><td class="rate-emphasis">—<\/td>/.test(missingSkuRow[0]),
     'missing matched SKU row should stay unknown in both table cells');
   ok(!/(?:>|\s)0(?:\.00)?%/.test(missingSkuRow ? missingSkuRow[0] : ''),
     'missing SKU snapshot row must never be rendered as a 0% rate');
   ok(missingSkuDetail.includes('未知，不按 0% 计算'),
     'missing matched SKU detail must explicitly remain unknown, not unavailable or zero');
+
+  const zeroDenominatorSnapshot = clone(baseSnapshot());
+  zeroDenominatorSnapshot.aftersale.sku_store_month.push({
+    account: 'xingshan_US', month: '2026-05', sku: 'PAIRED-SKU-1', numerator: 0, denominator: 0, rate: 0
+  });
+  const zeroDenominatorBoard = await createBoard([response(zeroDenominatorSnapshot)]);
+  await zeroDenominatorBoard.click({ 'data-bind': 'matrix-cell', 'data-shop': 'xingshan_US', 'data-month': '2026-04' });
+  const rateChart = zeroDenominatorBoard.elements.main.innerHTML.slice(zeroDenominatorBoard.elements.main.innerHTML.indexOf('data-chart="rate"'));
+  ok(rateChart.includes('data-month="2026-04"') && !/data-month="2026-05"[^>]*data-value/.test(rateChart),
+    'zero-sales month must be a gap in the selected SKU monthly rate chart');
 
   // 5. 刷新失败保留旧快照
   const b = await createBoard();

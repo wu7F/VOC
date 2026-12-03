@@ -292,7 +292,7 @@ function tdRows(html) {
       const html = api.renderAmazonMonthDetailHtml(baseSnapshot(), { amazonMonth: '2026-08' });
       assert(/售后记录 4 条/.test(html));
       assert(/销量 100/.test(html));
-      assert(/售后率 4\.00%/.test(html));
+      assert(/<span class="rate-emphasis">4\.00%<\/span>/.test(html));
     });
 
     check('selected S line only Aug4 and Oct0 dots, no Sep segment', () => {
@@ -310,7 +310,7 @@ function tdRows(html) {
       const html = api.renderAmazonMonthDetailHtml(baseSnapshot(), { amazonMonth: '2026-08', amazonSku: 'S' });
       const rows = tdRows(html.slice(html.indexOf('product-month-table')));
       const months = rows.map(r => r[0]).filter(m => /^2026-/.test(m));
-      assert.deepStrictEqual(months, MONTHS);
+      assert.deepStrictEqual(months, ['2026-08', '2026-10', '2026-09', '2026-11']);
       const nov = rows.find(r => r[0] === '2026-11');
       assert(nov && nov[3] === '—');
     });
@@ -420,6 +420,27 @@ function tdRows(html) {
       assert(tr, 'amazon-total row present');
       assert(/6/.test(tr) && /160/.test(tr) && /3\.75%/.test(tr));
       assert(/data-bind="amazon-month"/.test(tr));
+    });
+
+    check('overview shop rows sort by all-month rate, return-count tie-break, unknown last', () => {
+      const snap = baseSnapshot();
+      snap.teams[0].shops.push(
+        { account: 'zHigh', display_name: 'zHigh', months: {'2026-08': 20}, units_known: 20, skus: [] },
+        { account: 'zTie', display_name: 'zTie', months: {'2026-08': 40}, units_known: 40, skus: [] },
+        { account: 'unknown', display_name: 'unknown', months: {'2026-08': 10}, units_known: 10, skus: [] }
+      );
+      snap.aftersale.stores = [
+        { account: 'a', numerator: 2, denominator: 100, rate: 2 },
+        { account: 'zHigh', numerator: 5, denominator: 20, rate: 25 },
+        { account: 'zTie', numerator: 10, denominator: 40, rate: 25 }
+      ];
+      const inputNumbers = JSON.stringify(snap.aftersale.stores);
+      const html = api.renderMatrixHtml(snap, { view: 'Team 1', matrixMode: 'store' });
+      const positions = ['zTie', 'zHigh', 'a', 'unknown'].map(account => html.indexOf('title="' + account + '"'));
+      assert(positions.every(i => i >= 0));
+      assert.deepStrictEqual(positions, positions.slice().sort((a, b) => a - b));
+      assert(html.includes('<th>合计售后率</th>') && html.includes('<td class="rate-emphasis">25.00%</td>'));
+      assert.strictEqual(JSON.stringify(snap.aftersale.stores), inputNumbers, 'sorting/render must not mutate rate inputs');
     });
 
     // ---- VM interaction ----

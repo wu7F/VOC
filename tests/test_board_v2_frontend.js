@@ -329,11 +329,11 @@ function ok(cond, msg) {
     ok(detail.includes('模糊搜索中文名称、SKU编码或 WF Part Number'), 'search placeholder should explain searchable identities');
     ok(!detail.includes('<th>图表</th>') && !detail.includes('data-bind=\"sku-select\"'), 'remove chart checkboxes and selection controls from SKU table');
     ok(!detail.includes('只看当前 SKU') && !detail.includes('全选本店 SKU'), 'remove old SKU selection shortcuts');
-    ok(detail.includes('③ ' + longA.display_name + ' (' + longA.sku + ') 月度销量'), 'chart should display the currently selected SKU only');
+    ok(detail.includes('③ ' + longA.display_name + ' (' + longA.sku + ') 月度售后率') && detail.includes('data-chart="rate"'), 'chart should display the selected SKU monthly return rate');
     await detailBoard.click({ 'data-bind': 'sku-row', 'data-i': '1' });
     const selectedDetail = detailBoard.elements.main.innerHTML;
     ok(selectedDetail.includes('① ' + longB.display_name + ' (' + longB.sku + ') 月度售后率'), 'clicking a search result row selects its SKU and history');
-    ok(selectedDetail.includes('③ ' + longB.display_name + ' (' + longB.sku + ') 月度销量'), 'monthly sales chart should follow selected SKU');
+    ok(selectedDetail.includes('③ ' + longB.display_name + ' (' + longB.sku + ') 月度售后率'), 'monthly return rate chart should follow selected SKU');
 
     const htmlCss = fs.readFileSync(path.join(root, 'web', 'board.html'), 'utf8');
     ok(/\.sku-table-scroll\s*\{[^}]*overflow-x\s*:\s*auto[^}]*\}/.test(htmlCss), 'CSS .sku-table-scroll should set overflow-x auto');

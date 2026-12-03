@@ -236,11 +236,11 @@ t('known zero sales display as 0 but never create a 0% point without aftersale d
   const snap = makeSnapshot();
   snap.teams[0].shops[0].skus[0].sold = {'2026-04':0,'2026-05':null};
   let html = board.renderProductMonthsHtml(snap,{});
-  assert.ok(html.includes('<td>2026-04</td><td>—</td><td>0</td><td>—</td>'));
-  assert.ok(html.includes('<td>2026-05</td><td>—</td><td>—</td><td>—</td>'));
+  assert.ok(html.includes('<td>2026-04</td><td>—</td><td>0</td><td class="rate-emphasis">—</td>'));
+  assert.ok(html.includes('<td>2026-05</td><td>—</td><td>—</td><td class="rate-emphasis">—</td>'));
   assert.ok(!html.includes('<circle'));
   snap.aftersale.connected = false;
-  assert.ok(board.renderProductMonthsHtml(snap,{}).includes('<td>2026-04</td><td>—</td><td>0</td><td>—</td>'));
+  assert.ok(board.renderProductMonthsHtml(snap,{}).includes('<td>2026-04</td><td>—</td><td>0</td><td class="rate-emphasis">—</td>'));
 });
 
 console.log('synthetic_only pass ' + pass);
