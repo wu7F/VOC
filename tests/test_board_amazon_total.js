@@ -141,16 +141,19 @@ function readTotal(snapshot, state) {
     text: textContent(match[3].replace(/<small\b[^>]*>[\s\S]*?<\/small>/gi, '')),
     counts: textContent((match[3].match(/<small\b[^>]*>([\s\S]*?)<\/small>/i) || [null, ''])[1])
   }));
-  assert.equal(cells.length, snapshot.months.length + 2, 'label, all displayed months, and cumulative denominator have separate cells');
+  assert.equal(cells.length, snapshot.months.length + 3, 'label, all displayed months, cumulative denominator, and aggregate rate have separate cells');
   assert.equal(cells[0].tag, 'th', 'the row label is a header cell');
   assert.equal(cells[0].attrs.scope, 'row', 'the label identifies the entire row');
   assert.equal(cells[0].text, 'Amazon 合计');
-  const monthCells = cells.slice(1, -1);
+  const monthCells = cells.slice(1, -2);
   assert.deepEqual(monthCells.map(cell => cell.attrs['data-month']), snapshot.months, 'month cells follow snapshot.months exactly');
   assert.ok(monthCells.every(cell => cell.tag === 'td'), 'month rates are data cells');
-  const sales = cells[cells.length - 1];
+  const sales = cells[cells.length - 2];
   assert.ok(hasClass(sales.attrs, 'amazon-total-sales'), 'cumulative denominator has its public class');
-  return { counts: monthCells.map(cell => cell.counts), rates: monthCells.map(cell => cell.text), cumulative: sales.text, html, row: row.html };
+  const aggregateRate = cells[cells.length - 1];
+  assert.ok(hasClass(aggregateRate.attrs, 'rate-emphasis'), 'aggregate rate remains at the far right');
+  return { counts: monthCells.map(cell => cell.counts), rates: monthCells.map(cell => cell.text), cumulative: sales.text,
+    aggregateRate: aggregateRate.text, html, row: row.html, monthCells };
 }
 
 function expectTotal(snapshot, rates, cumulative, state) {
@@ -165,7 +168,11 @@ function expectAprilGap(snapshot) {
 }
 
 t('public store renderer adds one accessible first row with weighted counts and the actual cumulative denominator', () => {
-  expectTotal(fixture(), ['5.00%', '3.00%'], 300);
+  const result = expectTotal(fixture(), ['5.00%', '3.00%'], 300);
+  assert.ok(result.monthCells.every(cell => String(cell.attrs.style).indexOf('background:') >= 0),
+    'known Amazon aggregate month cells receive a heatmap color');
+  assert.ok(/data-bind="amazon-month" data-month="2026-04"/.test(result.row), 'heat-colored total cells retain monthly drilldown controls');
+  assert.equal(result.aggregateRate, '4.33%', 'the overall weighted Amazon rate is unchanged');
 });
 
 t('the default matrix mode is the existing store mode', () => {

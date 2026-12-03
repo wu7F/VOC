@@ -917,12 +917,21 @@
     if (!months.length) return '<div class="warnbox">暂无月份数据</div>';
     var teams = teamShops(snapshot, state.view);
     if (!teams.length) return '<div class="warnbox">该视图暂无店铺数据</div>';
+    var amazonTotalForHeat = state.view === 'all' && !wayfair ? aggregateAmazonTotal(snapshot) : null;
 
     var maxRate = 0;
     if (snapshot.aftersale && snapshot.aftersale.connected) {
       (snapshot.aftersale.store_month || []).forEach(function (r) {
         if (r && r.rate !== null && r.rate !== undefined && isFinite(Number(r.rate))) {
           maxRate = Math.max(maxRate, Number(r.rate));
+        }
+      });
+    }
+    if (amazonTotalForHeat) {
+      months.forEach(function (month) {
+        var cell = amazonTotalForHeat.months[month];
+        if (cell && cell.known && cell.rate !== null && cell.rate !== undefined && isFinite(Number(cell.rate))) {
+          maxRate = Math.max(maxRate, Number(cell.rate));
         }
       });
     }
@@ -969,7 +978,7 @@
     h += months.map(function (m) { return '<th>' + monthLabel(m) + '</th>'; }).join('');
     h += '<th>累计销量（已知）</th><th>合计售后率</th></tr></thead><tbody>';
     if (state.view === 'all' && !wayfair) {
-      var amazonTotal = aggregateAmazonTotal(snapshot);
+      var amazonTotal = amazonTotalForHeat;
       h += '<tr class="amazon-total"><th scope="row" class="n">Amazon 合计</th>';
       months.forEach(function (m) {
         var cell = amazonTotal && amazonTotal.months[m];
@@ -978,7 +987,7 @@
         } else {
           var tip = 'Amazon 合计 ' + m + '：售后件数 ' + cell.numerator + ' / 售后有效销量分母 ' + cell.denominator +
             '（仅 Team 1/2/3 售后有效销量，排除 T01）';
-          h += '<td data-month="' + esc(m) + '" title="' + esc(tip) + '"><button type="button" data-bind="amazon-month" data-month="' + esc(m) + '" aria-label="' + esc('Amazon 合计 ' + m + ' 售后率 ' + fmtRate(cell.rate) + '，查看产品明细') + '"><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + cell.numerator + '/' + cell.denominator + '</small></button></td>';
+          h += '<td' + heatStyle(Number(cell.rate), maxRate) + ' data-month="' + esc(m) + '" title="' + esc(tip) + '"><button type="button" data-bind="amazon-month" data-month="' + esc(m) + '" aria-label="' + esc('Amazon 合计 ' + m + ' 售后率 ' + fmtRate(cell.rate) + '，查看产品明细') + '"><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + cell.numerator + '/' + cell.denominator + '</small></button></td>';
         }
       });
       var cum = amazonTotal && amazonTotal.cumulative;
