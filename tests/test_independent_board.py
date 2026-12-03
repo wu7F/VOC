@@ -55,7 +55,7 @@ class IndependentBoardTests(unittest.TestCase):
         self.assertIn("sales_invalid_rows", diag)
         self.assertIn("sales_missing_date", diag)
         self.assertIn("sales_missing_sku", diag)
-        self.assertEqual(sum(item["count"] for item in result["independent"]["reasons"]["field_items"]), 5)
+        self.assertEqual(sum(item["count"] for item in result["independent"]["reasons"]["field_items"]), 10)
         labels = {item["category"] for item in result["independent"]["reasons"]["field_items"]}
         self.assertEqual(labels, {"缺件", "破损", "包装", "未注明", "功能故障"})
 
@@ -78,6 +78,21 @@ class IndependentBoardTests(unittest.TestCase):
         self.assertTrue(result["stale"])
         self.assertEqual(result["fetched_at"], "old")
         self.assertIn("加载失败", result["error"])
+
+    def test_explicit_multiplier_uses_sku_marker_and_amount_anomalies_count_one(self):
+        sales = [
+            {"fields": {"SKU": "S1*2", "订单金额": "499*2", "订单时间": ms(2026, 11, 1)}},
+            {"fields": {"SKU": "S1", "订单金额": 0, "订单时间": ms(2026, 11, 2)}},
+            {"fields": {"SKU": "S1", "订单金额": "bad", "订单时间": ms(2026, 11, 3)}},
+        ]
+        returns = []
+        with patch.object(independent_board, "_read", side_effect=lambda _t, table_id, _r, _h: (sales if table_id == independent_board.SALES_TABLE else returns, 1)):
+            result = independent_board._build("token", "id", "secret", self.now)
+        total = result["independent"]["total"]["2026-11"]
+        self.assertEqual(total["denominator"], 4)
+        codes = {item["code"] for item in result["diagnostics"]}
+        self.assertIn("amount_zero", codes)
+        self.assertIn("amount_invalid", codes)
 
 
 if __name__ == "__main__":

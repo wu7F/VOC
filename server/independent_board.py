@@ -19,8 +19,8 @@ from .bitable_board import BoardError, fetch_fields, fetch_records
 
 UTC8 = timezone(timedelta(hours=8), "Asia/Taipei")
 APP_TOKEN = "EmsLbLeKSasY4ZsXhYocpwaInKj"
-SALES_TABLE = "tblGaiXzrgV094Ca"
-AFTERSALE_TABLE = "tblbcUGzELA4PfIP"
+SALES_TABLE = "tblU582ZjhDZvzO4"
+AFTERSALE_TABLE = "tblFUBjRz2cgKbrd"
 REASON_FIELD = "内容要点-文本格式"
 
 _CACHE = {}
@@ -29,6 +29,7 @@ _TTL = 30.0
 _DATE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 _SPLIT_RE = re.compile(r"[,，、;；\n\r|]")
 _BRACKETS = {"(": ")", "（": "）", "[": "]", "【": "】"}
+_MULTIPLIER_RE = re.compile(r"\*(\d+)$")
 
 
 def _text(value) -> str:
@@ -39,6 +40,37 @@ def _text(value) -> str:
     if isinstance(value, (int, float)):
         return str(value).strip()
     return ""
+
+
+def _sales_sku_and_quantity(fields):
+    """Read an explicit trailing *N marker from SKU or order amount."""
+    raw_sku = _text(fields.get("SKU"))
+    raw_amount = fields.get("订单金额")
+    markers = []
+    for value in (raw_sku, raw_amount if isinstance(raw_amount, str) else ""):
+        match = _MULTIPLIER_RE.search(value)
+        if match:
+            markers.append(int(match.group(1)))
+    quantity = markers[0] if markers and markers[0] >= 1 else 1
+    if len(set(markers)) > 1:
+        return raw_sku, 1, "conflicting_multiplier"
+    sku = _MULTIPLIER_RE.sub("", raw_sku).strip()
+    return sku, quantity, ("multiplier_%d" % quantity) if markers else None
+
+
+def _amount_diagnostic(fields):
+    value = fields.get("订单金额")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "amount_blank"
+    if isinstance(value, bool):
+        return "amount_invalid"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "amount_invalid"
+    if number == 0:
+        return "amount_zero"
+    return None
 
 
 def _month(value):
@@ -133,12 +165,21 @@ def _build(token, app_id, app_secret, now, http=None):
     invalid_returns = {"missing_sku": 0, "missing_date": 0}
     invalid_sales_rows = 0
     invalid_return_rows = 0
+    sales_units = 0
+    multiplier_counts = defaultdict(int)
+    amount_diagnostics = defaultdict(int)
     valid_months = set()
 
     for rec in sales:
         fields = rec.get("fields") if isinstance(rec, dict) else {}
         fields = fields if isinstance(fields, dict) else {}
-        sku, month = _text(fields.get("SKU")), _month(fields.get("订单时间"))
+        sku, quantity, marker = _sales_sku_and_quantity(fields)
+        month = _month(fields.get("订单时间"))
+        amount_issue = None if marker else _amount_diagnostic(fields)
+        if amount_issue:
+            amount_diagnostics[amount_issue] += 1
+        if marker:
+            multiplier_counts[marker] += 1
         if not sku:
             invalid_sales["missing_sku"] += 1
         if not month:
@@ -146,7 +187,8 @@ def _build(token, app_id, app_secret, now, http=None):
         if not sku or not month:
             invalid_sales_rows += 1
             continue
-        sales_counts[(sku, month)] += 1
+        sales_counts[(sku, month)] += quantity
+        sales_units += quantity
         sales_skus.add(sku)
         valid_months.add(month)
 
@@ -212,6 +254,18 @@ def _build(token, app_id, app_secret, now, http=None):
                     "count": count, "share": round(count * 100.0 / subtotal, 4) if subtotal else None}
             reason_items.append(item)
 
+    total_reason_counts = defaultdict(int)
+    for (sku, month, label), count in reasons.items():
+        total_reason_counts[(month, label)] += count
+    for month in sorted({month for month, _label in total_reason_counts}):
+        subtotal = sum(v for (mo, _label), v in total_reason_counts.items() if mo == month)
+        for (mo, label), count in sorted(total_reason_counts.items()):
+            if mo != month:
+                continue
+            reason_items.append({"sku": "全部 SKU", "month": month,
+                                 "category": label, "count": count,
+                                 "share": round(count * 100.0 / subtotal, 4) if subtotal else None})
+
     invalid_counts = {
         "sales_invalid_rows": invalid_sales_rows,
         "sales_missing_sku": invalid_sales["missing_sku"],
@@ -220,6 +274,13 @@ def _build(token, app_id, app_secret, now, http=None):
         "aftersale_missing_sku": invalid_returns["missing_sku"],
         "aftersale_missing_date": invalid_returns["missing_date"],
     }
+    for code, count in amount_diagnostics.items():
+        if count:
+            diagnostics.append({"level": "warning", "code": code,
+                                "message": "独立站订单金额异常 %s=%d，销量按1计。" % (code, count)})
+    for marker, count in sorted(multiplier_counts.items()):
+        diagnostics.append({"level": "info", "code": "sales_%s" % marker,
+                            "message": "独立站明确倍数 %s 出现 %d 行，按该倍数计销量。" % (marker, count)})
     for code, count in invalid_counts.items():
         if count:
             diagnostics.append({"level": "warning", "code": code,
@@ -227,7 +288,7 @@ def _build(token, app_id, app_secret, now, http=None):
 
     shop = {"account": "独立站", "display_name": "独立站", "months": {
         month: total[month]["denominator"] for month in months
-    }, "units_known": sum(v for v in sales_counts.values()), "skus": []}
+        }, "units_known": sales_units, "skus": []}
     for sku in sorted(sales_skus):
         shop["skus"].append({"sku": sku, "display_name": sku,
                               "sold": {month: sales_counts.get((sku, month), None) or None for month in months}})

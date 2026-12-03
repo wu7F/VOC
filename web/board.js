@@ -1072,7 +1072,8 @@
     return h;
   }
 
-  function renderIndependentHtml(snapshot) {
+  function renderIndependentHtml(snapshot, uiState) {
+    uiState = uiState || {};
     if (!snapshot || snapshot.ok === false) {
       return '<div class="warnbox">' + esc((snapshot && snapshot.error) || '独立站数据暂不可用') + '</div>';
     }
@@ -1105,7 +1106,7 @@
         if (!cell || cell.denominator === null || cell.denominator === undefined) {
           h += '<td class="rate-na">—</td>';
         } else {
-          h += '<td><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + fmtUnits(cell.numerator) + '/' + fmtUnits(cell.denominator) + '</small></td>';
+          h += '<td><button type="button" data-bind="independent-month" data-month="' + esc(month) + '" class="independent-month-cell"><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + fmtUnits(cell.numerator) + '/' + fmtUnits(cell.denominator) + '</small></button></td>';
         }
       });
       var cumulative = 0;
@@ -1114,15 +1115,24 @@
     });
     if (!skus.length) h += '<tr><td colspan="' + (months.length + 2) + '" class="nac">暂无有效 SKU</td></tr>';
     h += '</tbody></table><div class="leg"><span>单元格显示 售后记录/销量分母</span><span>— 表示该月没有销量，售后率不按 0% 计算</span></div>';
-    h += '<div class="card"><h3>售后原因</h3>';
-    if (!reasons.length) {
+    var selectedMonth = uiState.independentMonth;
+    var selectedSku = uiState.independentSku;
+    var monthReasons = reasons.filter(function (item) { return !selectedMonth || item.month === selectedMonth; });
+    var monthSkus = [];
+    monthReasons.forEach(function (item) { if (item.sku !== '全部 SKU' && monthSkus.indexOf(item.sku) < 0) monthSkus.push(item.sku); });
+    h += '<div class="card"><h3>' + esc(selectedMonth ? selectedMonth + ' 售后归因' : '售后原因') + '</h3>';
+    if (selectedMonth) {
+      h += '<p>该月有售后的 SKU</p><div class="chip-row">' + monthSkus.map(function (sku) {
+        return '<button type="button" data-bind="independent-sku" data-sku="' + esc(sku) + '" class="chip' + (selectedSku === sku ? ' active' : '') + '">' + esc(sku) + '</button>';
+      }).join('') + '</div>';
+    }
+    var reasonRows = selectedSku
+      ? monthReasons.filter(function (item) { return item.sku === selectedSku; })
+      : monthReasons.filter(function (item) { return item.sku === '全部 SKU'; });
+    if (!reasonRows.length) {
       h += '<p class="nac">暂无可归因的售后原因。</p>';
     } else {
-      h += '<table class="sk"><thead><tr><th>SKU</th><th>月份</th><th>原因</th><th>次数</th><th>占比</th></tr></thead><tbody>';
-      reasons.forEach(function (item) {
-        h += '<tr><td>' + esc(item.sku) + '</td><td>' + esc(item.month) + '</td><td>' + esc(item.category || '未注明') + '</td><td>' + fmtUnits(item.count) + '</td><td>' + fmtRate(item.share) + '</td></tr>';
-      });
-      h += '</tbody></table>';
+      h += renderReasonPieAndTableHtml(reasonRows, selectedSku ? selectedSku + ' 当月原因' : '全部 SKU 当月原因');
     }
     h += '</div>';
     if (Array.isArray(snapshot.diagnostics) && snapshot.diagnostics.length) {
@@ -1717,6 +1727,8 @@
       shop: null,
       month: null,
       selectedSku: null,
+      independentMonth: null,
+      independentSku: null,
       skuSearch: '',
       matrixMode: 'store',
       amazonMonth: null,
@@ -1918,7 +1930,7 @@
         staleEl.innerHTML = '';
       }
       if (state.view === 'Independent') {
-        mainEl.innerHTML = renderIndependentHtml(snap);
+        mainEl.innerHTML = renderIndependentHtml(snap, state);
         return;
       }
       var content = state.shop ?
@@ -2226,6 +2238,19 @@
         state.shop = null;
         state.month = null;
         unpinProductTip();
+        render();
+        return;
+      }
+      if (bind === 'independent-month') {
+        if (state.view !== 'Independent') return;
+        state.independentMonth = el.getAttribute('data-month') || null;
+        state.independentSku = null;
+        render();
+        return;
+      }
+      if (bind === 'independent-sku') {
+        if (state.view !== 'Independent') return;
+        state.independentSku = el.getAttribute('data-sku') || null;
         render();
         return;
       }
