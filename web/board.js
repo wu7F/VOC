@@ -1117,7 +1117,9 @@
     h += '</tbody></table><div class="leg"><span>单元格显示 售后记录/销量分母</span><span>— 表示该月没有销量，售后率不按 0% 计算</span></div>';
     var selectedMonth = uiState.independentMonth;
     var selectedSku = uiState.independentSku;
-    var monthReasons = reasons.filter(function (item) { return !selectedMonth || item.month === selectedMonth; });
+    var monthReasons = selectedMonth
+      ? reasons.filter(function (item) { return item.month === selectedMonth; })
+      : reasons.filter(function (item) { return item.sku === '全部 SKU' && item.month === '全部月份'; });
     var monthSkus = [];
     monthReasons.forEach(function (item) { if (item.sku !== '全部 SKU' && monthSkus.indexOf(item.sku) < 0) monthSkus.push(item.sku); });
     h += '<div class="card"><h3>' + esc(selectedMonth ? selectedMonth + ' 售后归因' : '售后原因') + '</h3>';
@@ -1132,7 +1134,7 @@
     if (!reasonRows.length) {
       h += '<p class="nac">暂无可归因的售后原因。</p>';
     } else {
-      h += renderReasonPieAndTableHtml(reasonRows, selectedSku ? selectedSku + ' 当月原因' : '全部 SKU 当月原因');
+      h += renderReasonPieAndPrimaryTableHtml(reasonRows, selectedSku ? selectedSku + ' 当月原因' : '全部 SKU 当月原因');
     }
     h += '</div>';
     if (Array.isArray(snapshot.diagnostics) && snapshot.diagnostics.length) {

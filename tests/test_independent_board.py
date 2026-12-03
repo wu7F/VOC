@@ -55,7 +55,7 @@ class IndependentBoardTests(unittest.TestCase):
         self.assertIn("sales_invalid_rows", diag)
         self.assertIn("sales_missing_date", diag)
         self.assertIn("sales_missing_sku", diag)
-        self.assertEqual(sum(item["count"] for item in result["independent"]["reasons"]["field_items"]), 10)
+        self.assertEqual(sum(item["count"] for item in result["independent"]["reasons"]["field_items"]), 15)
         labels = {item["category"] for item in result["independent"]["reasons"]["field_items"]}
         self.assertEqual(labels, {"缺件", "破损", "包装", "未注明", "功能故障"})
 
@@ -90,6 +90,8 @@ class IndependentBoardTests(unittest.TestCase):
             result = independent_board._build("token", "id", "secret", self.now)
         total = result["independent"]["total"]["2026-11"]
         self.assertEqual(total["denominator"], 4)
+        row = next(item for item in result["independent"]["sku_month"] if item["sku"] == "S1")
+        self.assertEqual(row["denominator"], 4)
         codes = {item["code"] for item in result["diagnostics"]}
         self.assertIn("amount_zero", codes)
         self.assertIn("amount_invalid", codes)

@@ -265,6 +265,14 @@ def _build(token, app_id, app_secret, now, http=None):
             reason_items.append({"sku": "全部 SKU", "month": month,
                                  "category": label, "count": count,
                                  "share": round(count * 100.0 / subtotal, 4) if subtotal else None})
+    all_reason_counts = defaultdict(int)
+    for (month_key, label), count in total_reason_counts.items():
+        all_reason_counts[label] += count
+    all_subtotal = sum(all_reason_counts.values())
+    for label, count in sorted(all_reason_counts.items()):
+        reason_items.append({"sku": "全部 SKU", "month": "全部月份",
+                             "category": label, "count": count,
+                             "share": round(count * 100.0 / all_subtotal, 4) if all_subtotal else None})
 
     invalid_counts = {
         "sales_invalid_rows": invalid_sales_rows,
