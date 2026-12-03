@@ -34,6 +34,10 @@ class IndependentBoardTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 12, 1, tzinfo=UTC8)
 
+    def test_source_table_ids(self):
+        self.assertEqual(independent_board.SALES_TABLE, "tblU582ZjhDZvzO4")
+        self.assertEqual(independent_board.AFTERSALE_TABLE, "tblST8zuOCkTaSnD")
+
     def _read(self, _token, table_id, _required, _http):
         if table_id == independent_board.SALES_TABLE:
             return SALES, 1

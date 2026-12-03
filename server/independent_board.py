@@ -20,7 +20,7 @@ from .bitable_board import BoardError, fetch_fields, fetch_records
 UTC8 = timezone(timedelta(hours=8), "Asia/Taipei")
 APP_TOKEN = "EmsLbLeKSasY4ZsXhYocpwaInKj"
 SALES_TABLE = "tblU582ZjhDZvzO4"
-AFTERSALE_TABLE = "tblFUBjRz2cgKbrd"
+AFTERSALE_TABLE = "tblST8zuOCkTaSnD"
 REASON_FIELD = "内容要点-文本格式"
 
 _CACHE = {}
