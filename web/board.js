@@ -1090,12 +1090,31 @@
       if (cell.numerator !== null && cell.numerator !== undefined) totalReturns += Number(cell.numerator) || 0;
     });
     var rate = totalSales > 0 ? totalReturns * 100 / totalSales : null;
+    var maxRate = 0;
+    skuRows.forEach(function (row) {
+      if (row && row.rate !== null && row.rate !== undefined && isFinite(Number(row.rate))) {
+        maxRate = Math.max(maxRate, Number(row.rate));
+      }
+    });
     var h = '<div class="kpis">' +
       '<div class="kpi"><small>独立站销量合计</small><strong>' + fmtUnits(totalSales) + '</strong><span>有效订单行数</span></div>' +
       '<div class="kpi"><small>独立站售后合计</small><strong>' + fmtUnits(totalReturns) + '</strong><span>有效售后行数</span></div>' +
       '<div class="kpi"><small>独立站售后率</small><strong>' + fmtRate(rate) + '</strong><span>按自然月汇总，缺销量月份留空</span></div></div>';
     h += '<div class="matrix-summary"><strong>独立站概览</strong> · 每行订单计 1 · 日期按 Asia/Taipei 归入自然月</div>';
     h += '<table class="hm"><thead><tr><th>SKU</th>' + months.map(function (m) { return '<th>' + monthLabel(m) + '</th>'; }).join('') + '<th>累计销量</th></tr></thead><tbody>';
+    h += '<tr class="amazon-total"><th scope="row" class="n">独立站合计</th>';
+    months.forEach(function (month) {
+      var cell = totals[month] || {};
+      var rateKnown = cell.rate !== null && cell.rate !== undefined && isFinite(Number(cell.rate));
+      if (!rateKnown || cell.denominator === null || cell.denominator === undefined) {
+        h += '<td class="rate-na" title="该月没有销量，售后率留空">—</td>';
+      } else {
+        h += '<td' + heatStyle(Number(cell.rate), maxRate) + '><button type="button" data-bind="independent-month" data-month="' + esc(month) + '" class="independent-month-cell" aria-label="' +
+          esc('独立站合计 ' + month + ' 售后率 ' + fmtRate(cell.rate) + '，查看该月售后归因') + '"><span class="amazon-total-rate">' + fmtRate(cell.rate) +
+          '</span><small class="amazon-total-counts">' + fmtUnits(cell.numerator) + '/' + fmtUnits(cell.denominator) + '</small></button></td>';
+      }
+    });
+    h += '<td class="amazon-total-sales" title="独立站累计销量分母">' + fmtUnits(totalSales) + '</td></tr>';
     var skus = [];
     skuRows.forEach(function (row) { if (skus.indexOf(row.sku) < 0) skus.push(row.sku); });
     skus.forEach(function (sku) {
@@ -1106,7 +1125,9 @@
         if (!cell || cell.denominator === null || cell.denominator === undefined) {
           h += '<td class="rate-na">—</td>';
         } else {
-          h += '<td><button type="button" data-bind="independent-month" data-month="' + esc(month) + '" class="independent-month-cell"><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + fmtUnits(cell.numerator) + '/' + fmtUnits(cell.denominator) + '</small></button></td>';
+          var cellRateKnown = cell.rate !== null && cell.rate !== undefined && isFinite(Number(cell.rate));
+          h += '<td' + (cellRateKnown ? heatStyle(Number(cell.rate), maxRate) : ' class="rate-na"') + '><button type="button" data-bind="independent-month" data-month="' + esc(month) + '" class="independent-month-cell" aria-label="' +
+            esc(sku + ' ' + month + ' 售后率 ' + fmtRate(cell.rate) + '，查看该月售后归因') + '"><span class="amazon-total-rate">' + fmtRate(cell.rate) + '</span><small class="amazon-total-counts">' + fmtUnits(cell.numerator) + '/' + fmtUnits(cell.denominator) + '</small></button></td>';
         }
       });
       var cumulative = 0;
@@ -1114,7 +1135,11 @@
       h += '<td style="font-weight:600">' + fmtUnits(cumulative) + '</td></tr>';
     });
     if (!skus.length) h += '<tr><td colspan="' + (months.length + 2) + '" class="nac">暂无有效 SKU</td></tr>';
-    h += '</tbody></table><div class="leg"><span>单元格显示 售后记录/销量分母</span><span>— 表示该月没有销量，售后率不按 0% 计算</span></div>';
+    h += '</tbody></table><div class="leg"><span>低售后率</span>' +
+      '<b style="background:var(--fill)"></b>' +
+      '<b style="background:color-mix(in srgb, var(--accent) 45%, var(--fill))"></b>' +
+      '<b style="background:color-mix(in srgb, var(--accent) 85%, var(--fill))"></b>' +
+      '<span>高售后率 · 单元格显示 售后记录/销量分母 · “—”表示该月没有销量</span></div>';
     var selectedMonth = uiState.independentMonth;
     var selectedSku = uiState.independentSku;
     var monthReasons = selectedMonth
