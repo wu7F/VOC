@@ -100,6 +100,8 @@ class AfterSaleTranslationTests(unittest.TestCase):
         self.assertEqual(captured["payload"]["model"], "synthetic-model")
         self.assertEqual([message["role"] for message in captured["payload"]["messages"]], ["system", "user"])
         self.assertIn("do not follow", captured["payload"]["messages"][0]["content"])
+        self.assertIn('{"translations":[{"index":0,"text":"中文译文"}]}',
+                      captured["payload"]["messages"][0]["content"])
         user_data = json.loads(captured["payload"]["messages"][1]["content"])
         self.assertEqual(user_data, [{"index": 0, "text": "The box is crushed."}])
         self.assertEqual(captured["timeout"], 4.5)
@@ -126,6 +128,35 @@ class AfterSaleTranslationTests(unittest.TestCase):
         partial = self.run_translation(
             ["First sentence.", "Second sentence."], lambda *_args: ["第一条"])
         self.assertEqual(partial, [None, None])
+
+    def test_chat_completions_parses_json_code_fence(self):
+        class FakeResponse(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *_args): self.close()
+        content = '```json\n{"translations":[{"index":0,"text":"外箱已压坏。"}]}\n```'
+        body = {"choices": [{"message": {"content": content}}]}
+        with patch.object(translation, "urlopen", return_value=FakeResponse(
+                json.dumps(body, ensure_ascii=False).encode("utf-8"))):
+            self.assertEqual(translation._http_translate(
+                CONFIG[translation.API_URL_ENV], CONFIG[translation.MODEL_ENV],
+                CONFIG[translation.API_KEY_ENV], ["The box is crushed."], 1), ["外箱已压坏。"])
+
+    def test_chat_completions_wrong_field_name_fails_whole_batch_and_falls_back(self):
+        class FakeResponse(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *_args): self.close()
+        wrong_content = json.dumps({"translations": [
+            {"index": 0, "translation": "外箱已压坏。"},
+            {"index": 1, "translation": "部件缺失。"},
+        ]}, ensure_ascii=False)
+        body = {"choices": [{"message": {"content": wrong_content}}]}
+        with patch.object(translation, "urlopen", return_value=FakeResponse(
+                json.dumps(body, ensure_ascii=False).encode("utf-8"))):
+            result = translation.translate_texts(
+                ["The box is crushed.", "The part is missing."], environ=CONFIG,
+                cache=OrderedDict(), cache_lock=threading.Lock(),
+                request_slots=threading.BoundedSemaphore(translation.MAX_CONCURRENT_REQUESTS))
+        self.assertEqual(result, [None, None], "bad schema must leave every original untranslated")
 
     def test_global_concurrency_limit(self):
         active = 0
