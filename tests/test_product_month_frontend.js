@@ -243,5 +243,32 @@ t('known zero sales display as 0 but never create a 0% point without aftersale d
   assert.ok(board.renderProductMonthsHtml(snap,{}).includes('<td>2026-04</td><td>—</td><td>0</td><td class="rate-emphasis">—</td>'));
 });
 
+t('all month-detail tables use ascending natural month order, independent of rates', () => {
+  const expected = Array.from({length: 9}, (_, i) => `2026-${String(i + 4).padStart(2, '0')}`);
+  const reversed = expected.slice().reverse();
+  const snap = makeSnapshot();
+  snap.aftersale.store_month = reversed.map((month, i) => ({
+    account: 'a', month, numerator: i + 1, denominator: 100, rate: i + 1
+  }));
+  snap.aftersale.sku_store_month = reversed.map((month, i) => ({
+    account: 'a', team: 'Team 1', sku: 'S', month,
+    numerator: i + 1, denominator: 100, rate: i + 1
+  }));
+
+  const monthlyHtml = board.renderAftersaleHtml(snap, { shop: 'a', selectedSku: 'S' });
+  const storeTable = monthlyHtml.match(/店铺月度售后率<\/h3><table[^>]*>([\s\S]*?)<\/table>/)[1];
+  const storeMonths = [...storeTable.matchAll(/<tr><td>[^<]*<\/td><td>(2026-\d{2})<\/td>/g)].map(m => m[1]);
+  assert.deepStrictEqual(storeMonths, expected);
+
+  const skuTable = monthlyHtml.match(/选中 SKU 月度售后率[：:][\s\S]*?<table[^>]*>([\s\S]*?)<\/table>/)[1];
+  const skuMonths = [...skuTable.matchAll(/<tr><td>(2026-\d{2})<\/td>/g)].map(m => m[1]);
+  assert.deepStrictEqual(skuMonths, expected);
+
+  const productHtml = board.renderProductMonthsHtml(snap, { view: 'Team 1' });
+  const productTable = productHtml.match(/<table class="product-month-table">([\s\S]*?)<\/table>/)[1];
+  const productMonths = [...productTable.matchAll(/<tr><td>(2026-\d{2})<\/td>/g)].map(m => m[1]);
+  assert.deepStrictEqual(productMonths, expected.slice(0, 8));
+});
+
 console.log('synthetic_only pass ' + pass);
 process.exit(0);

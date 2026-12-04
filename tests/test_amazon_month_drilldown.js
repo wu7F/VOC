@@ -310,9 +310,22 @@ function tdRows(html) {
       const html = api.renderAmazonMonthDetailHtml(baseSnapshot(), { amazonMonth: '2026-08', amazonSku: 'S' });
       const rows = tdRows(html.slice(html.indexOf('product-month-table')));
       const months = rows.map(r => r[0]).filter(m => /^2026-/.test(m));
-      assert.deepStrictEqual(months, ['2026-08', '2026-10', '2026-09', '2026-11']);
+      assert.deepStrictEqual(months, ['2026-08', '2026-09', '2026-10', '2026-11']);
       const nov = rows.find(r => r[0] === '2026-11');
       assert(nov && nov[3] === '—');
+      const aug = rows.find(r => r[0] === '2026-08');
+      const oct = rows.find(r => r[0] === '2026-10');
+      assert(aug && aug[1] === '4' && aug[2] === '100' && /4\.00%/.test(aug[3]));
+      assert(oct && oct[1] === '0' && oct[2] === '20' && /0\.00%/.test(oct[3]));
+    });
+
+    check('monthly detail order changes but chart values remain the same', () => {
+      const html = api.renderAmazonMonthDetailHtml(baseSnapshot(), { amazonMonth: '2026-08', amazonSku: 'S' });
+      const chart = html.slice(html.indexOf('data-chart="rate"'));
+      assert(/data-month="2026-08"[^>]*data-value="4"/.test(chart));
+      assert(/data-month="2026-10"[^>]*data-value="0"/.test(chart));
+      assert(html.includes('折线和明细表均按自然月从早到晚展示。'));
+      assert(!html.includes('明细表按售后率从高到低排序'));
     });
 
     check('S and T selection independent', () => {

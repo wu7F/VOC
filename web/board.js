@@ -217,6 +217,15 @@
     return ak.localeCompare(bk);
   }
 
+  function compareMonthRows(a, b) {
+    var am = String((a && a.month) || '');
+    var bm = String((b && b.month) || '');
+    if (am !== bm) return am.localeCompare(bm);
+    var aa = String((a && a.account) || '');
+    var ba = String((b && b.account) || '');
+    return aa.localeCompare(ba);
+  }
+
   function storeRateSummary(snapshot, account) {
     var rows = snapshot && snapshot.aftersale && snapshot.aftersale.stores || [];
     for (var i = 0; i < rows.length; i++) {
@@ -859,9 +868,9 @@
           var rate = rec && rec.rate != null ? fmtRate(rec.rate) : '—';
           return { month: m, rate: rec ? rec.rate : null, numerator: rec ? rec.numerator : null,
             html: '<tr><td>' + m + '</td><td>' + num + '</td><td>' + den + '</td><td class="rate-emphasis">' + rate + '</td></tr>' };
-        }).sort(function (a, b) { return compareRateRows({ rate: a.rate, numerator: a.numerator, month: a.month }, { rate: b.rate, numerator: b.numerator, month: b.month }); })
+        }).sort(compareMonthRows)
           .map(function (row) { return row.html; }).join('') +
-        '</tbody></table></div><p class="tip-note">折线按月份顺序展示；明细表按售后率从高到低排序，同率按售后记录数从多到少，无率排最后。</p>' +
+        '</tbody></table></div><p class="tip-note">折线和明细表均按自然月从早到晚展示。</p>' +
         '</details>' +
         (values.every(function (v) { return v === null; }) ? '<p class="all-gap">暂无可计算的月度售后率，缺失月份保留空档</p>' : '') +
         '</div>';
@@ -1001,10 +1010,10 @@
         var rate = rec && rec.rate !== null && rec.rate !== undefined ? fmtRate(rec.rate) : '—';
         return { month: m, rate: rec ? rec.rate : null, numerator: rec ? rec.numerator : null,
           html: '<tr><td>' + esc(m) + '</td><td>' + num + '</td><td>' + den + '</td><td class="rate-emphasis">' + rate + '</td></tr>' };
-      }).sort(function (a, b) { return compareRateRows({ rate: a.rate, numerator: a.numerator, month: a.month }, { rate: b.rate, numerator: b.numerator, month: b.month }); })
+      }).sort(compareMonthRows)
         .forEach(function (row) { h += row.html; });
       h += '</tbody></table></div>';
-      h += '<p class="tip-note">折线按月份顺序展示；明细表按售后率从高到低排序，同率按售后记录数从多到少，无率排最后。</p>';
+      h += '<p class="tip-note">折线和明细表均按自然月从早到晚展示。</p>';
       h += '<p class="tip-note">占比按原因次数计算；售后分子仍每条记录计1。分母为0或未知时售后率为—，折线留空。</p>';
       h += '</div>';
     }
@@ -1216,7 +1225,7 @@
 
     // 店铺月度
     h += '<h3>店铺月度售后率</h3><table class="sk"><thead><tr><th>店铺</th><th>月份</th><th>售后分子</th><th>销量分母</th><th>售后率</th></tr></thead><tbody>';
-    (aftersale.store_month || []).slice().sort(compareRateRows).forEach(function (r) {
+    (aftersale.store_month || []).slice().sort(compareMonthRows).forEach(function (r) {
       h += '<tr><td>' + esc(r.account) + '</td><td>' + esc(r.month) +
         '</td><td>' + fmtUnits(r.numerator) + '</td><td>' + fmtUnits(r.denominator) +
         '</td><td class="rate-emphasis">' + fmtRate(r.rate) + '</td></tr>';
@@ -1236,7 +1245,7 @@
       if (selectedSkuId) {
         var rows = (aftersale.sku_store_month || []).filter(function (r) {
           return r.account === state.shop && r.sku === selectedSkuId;
-        }).slice().sort(compareRateRows);
+        }).slice().sort(compareMonthRows);
         var selectedSkuRecord = skus.filter(function (sku) { return sku && sku.sku === selectedSkuId; })[0];
         var selectedSkuLabel = selectedSkuRecord && selectedSkuRecord.display_name
           ? selectedSkuRecord.display_name + '（' + selectedSkuId + '）'
