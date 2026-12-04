@@ -208,6 +208,12 @@ def api_auth_logout():
 @app.post("/api/aftersale/translations")
 async def api_aftersale_translations(request: Request):
     """Translate only bounded raw source text; returns aligned translations or nulls."""
+    email = getattr(getattr(request, "state", None), "email", None)
+    client = getattr(request, "client", None)
+    source_ip = (client.host if client else None) or "unknown"
+    identity = "user:" + email if email else "ip:" + source_ip
+    if not aftersale_translation.allow_translation_request(identity):
+        return JSONResponse({"enabled": True, "translations": []}, status_code=429)
     configured = aftersale_translation.is_configured()
     if not configured:
         return {"enabled": False, "translations": []}

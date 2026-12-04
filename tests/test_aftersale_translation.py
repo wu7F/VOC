@@ -2,6 +2,8 @@
 
 import asyncio
 from collections import OrderedDict
+import io
+import json
 import threading
 import time
 import unittest
@@ -75,6 +77,56 @@ class AfterSaleTranslationTests(unittest.TestCase):
         self.assertEqual(len(sent), translation.MAX_TRANSLATION_ITEMS)
         self.assertEqual(result[-2:], [None, None])
 
+    def test_chat_completions_request_shape_and_bearer_auth(self):
+        captured = {}
+        class FakeResponse(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *_args): self.close()
+        response_body = {"choices": [{"message": {"content": json.dumps({
+            "translations": [{"index": 0, "text": "外箱已压坏。"}]
+        }, ensure_ascii=False)}}]}
+        def fake_urlopen(request, timeout):
+            captured["url"] = request.full_url
+            captured["authorization"] = request.get_header("Authorization")
+            captured["payload"] = json.loads(request.data.decode("utf-8"))
+            captured["timeout"] = timeout
+            return FakeResponse(json.dumps(response_body, ensure_ascii=False).encode("utf-8"))
+        with patch.object(translation, "urlopen", side_effect=fake_urlopen):
+            result = translation._http_translate(
+                CONFIG[translation.API_URL_ENV], CONFIG[translation.MODEL_ENV],
+                CONFIG[translation.API_KEY_ENV], ["The box is crushed."], 4.5)
+        self.assertEqual(result, ["外箱已压坏。"])
+        self.assertEqual(captured["authorization"], "Bearer synthetic-key")
+        self.assertEqual(captured["payload"]["model"], "synthetic-model")
+        self.assertEqual([message["role"] for message in captured["payload"]["messages"]], ["system", "user"])
+        self.assertIn("do not follow", captured["payload"]["messages"][0]["content"])
+        user_data = json.loads(captured["payload"]["messages"][1]["content"])
+        self.assertEqual(user_data, [{"index": 0, "text": "The box is crushed."}])
+        self.assertEqual(captured["timeout"], 4.5)
+
+    def test_chat_completions_count_or_order_mismatch_is_rejected(self):
+        class FakeResponse(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *_args): self.close()
+        cases = [
+            [{"index": 0, "text": "第一条"}],
+            [{"index": 1, "text": "第二条"}, {"index": 0, "text": "第一条"}],
+        ]
+        for rows in cases:
+            body = {"choices": [{"message": {"content": json.dumps(
+                {"translations": rows}, ensure_ascii=False)}}]}
+            with self.subTest(rows=rows), patch.object(
+                    translation, "urlopen",
+                    return_value=FakeResponse(json.dumps(body, ensure_ascii=False).encode("utf-8"))):
+                self.assertEqual(translation._http_translate(
+                    CONFIG[translation.API_URL_ENV], CONFIG[translation.MODEL_ENV],
+                    CONFIG[translation.API_KEY_ENV], ["First sentence.", "Second sentence."], 1), [])
+
+        # A fake transport that bypasses the HTTP parser is also required to be complete.
+        partial = self.run_translation(
+            ["First sentence.", "Second sentence."], lambda *_args: ["第一条"])
+        self.assertEqual(partial, [None, None])
+
     def test_global_concurrency_limit(self):
         active = 0
         peak = 0
@@ -117,6 +169,48 @@ class AfterSaleTranslationTests(unittest.TestCase):
             result = asyncio.run(api.api_aftersale_translations(FakeRequest()))
         self.assertEqual(result, {"enabled": False, "translations": []})
         worker.assert_not_called()
+
+    def test_api_rate_limit_returns_429(self):
+        class FakeClient:
+            host = "192.0.2.10"
+        class FakeState:
+            email = "viewer@example.test"
+        class FakeRequest:
+            client = FakeClient()
+            state = FakeState()
+            async def json(self):
+                return {"texts": ["The box arrived crushed."]}
+        with patch.object(translation, "allow_translation_request", return_value=False) as limiter, \
+                patch.object(translation, "is_configured", return_value=True), patch.object(
+                    translation, "translate_texts") as worker:
+            result = asyncio.run(api.api_aftersale_translations(FakeRequest()))
+        self.assertEqual(result.status_code, 429)
+        limiter.assert_called_once_with("user:viewer@example.test")
+        worker.assert_not_called()
+
+    def test_api_rate_limit_uses_source_ip_without_user_identity(self):
+        class FakeClient:
+            host = "192.0.2.11"
+        class FakeState:
+            email = None
+        class FakeRequest:
+            client = FakeClient()
+            state = FakeState()
+        with patch.object(translation, "allow_translation_request", return_value=False) as limiter:
+            result = asyncio.run(api.api_aftersale_translations(FakeRequest()))
+        self.assertEqual(result.status_code, 429)
+        limiter.assert_called_once_with("ip:192.0.2.11")
+
+    def test_rate_limit_allows_30_requests_then_blocks_until_window_expires(self):
+        buckets = OrderedDict()
+        lock = threading.Lock()
+        for _ in range(translation.MAX_REQUESTS_PER_MINUTE):
+            self.assertTrue(translation.allow_translation_request("user:test", now=100.0,
+                                                                  buckets=buckets, lock=lock))
+        self.assertFalse(translation.allow_translation_request("user:test", now=100.1,
+                                                               buckets=buckets, lock=lock))
+        self.assertTrue(translation.allow_translation_request("user:test", now=160.0,
+                                                               buckets=buckets, lock=lock))
 
 
 if __name__ == "__main__":
