@@ -24,6 +24,71 @@
       .replace(/'/g, '&#39;');
   }
 
+  function sourceTextHtml(value, tagName) {
+    var text = String(value === null || value === undefined ? '' : value);
+    var tag = tagName || 'span';
+    return '<' + tag + ' class="source-text" data-source-text="' + esc(text) + '">' +
+      esc(text) + '<span class="source-translation" lang="zh-CN"></span></' + tag + '>';
+  }
+
+  function requestSourceTranslations(root) {
+    if (!root || typeof root.querySelectorAll !== 'function' || typeof fetch !== 'function') return;
+    var elements = Array.prototype.slice.call(root.querySelectorAll('.source-text[data-source-text]'));
+    var grouped = new Map();
+    elements.forEach(function (element) {
+      if (element.getAttribute('data-translation-state')) return;
+      var text = element.getAttribute('data-source-text') || '';
+      if (!text) return;
+      if (!grouped.has(text)) grouped.set(text, []);
+      grouped.get(text).push(element);
+    });
+    var batch = Array.from(grouped.entries()).slice(0, 64);
+    if (!batch.length) return;
+    batch.forEach(function (entry) {
+      entry[1].forEach(function (element) { element.setAttribute('data-translation-state', 'pending'); });
+    });
+    function mark(entries, state) {
+      entries.forEach(function (entry) {
+        entry[1].forEach(function (element) { element.setAttribute('data-translation-state', state); });
+      });
+    }
+    function sendChunk(offset) {
+      if (offset >= batch.length) return;
+      var chunk = batch.slice(offset, offset + 16);
+      fetch('/api/aftersale/translations', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts: chunk.map(function (entry) { return entry[0]; }) })
+      }).then(function (response) {
+        if (!response.ok) throw new Error('translation request failed');
+        return response.json();
+      }).then(function (result) {
+        if (!result || !result.enabled) {
+          mark(batch.slice(offset), 'disabled');
+          return;
+        }
+        var translations = Array.isArray(result.translations) ? result.translations : [];
+        chunk.forEach(function (entry, index) {
+          var translated = typeof translations[index] === 'string' ? translations[index].trim() : '';
+          entry[1].forEach(function (element) {
+            var target = element.querySelector('.source-translation');
+            if (target && translated) {
+              target.textContent = '（中文：' + translated + '）';
+              element.setAttribute('data-translation-state', 'done');
+            } else {
+              element.setAttribute('data-translation-state', 'failed');
+            }
+          });
+        });
+        sendChunk(offset + chunk.length);
+      }).catch(function () {
+        // Translation is optional; never log complaint text or block source display.
+        mark(batch.slice(offset), 'failed');
+      });
+    }
+    sendChunk(0);
+  }
+
   function monthLabel(m) {
     if (!m) return '';
     var p = m.split('-');
@@ -669,7 +734,8 @@
         if (children.length) {
           h += '<details class="tip-child"><summary>' + (isWayfair ? '二级原因（占该一级类别）' : '原文 / Original text（占该一级类别 / share）') + '</summary><div class="tip-child-list">';
           children.forEach(function (c) {
-            h += '<div>' + esc(c.subcategory) + '：' + fmtRate(c.share) + '（' + fmtUnits(c.count) + ' 条）</div>';
+            h += '<div>' + (isWayfair ? esc(c.subcategory) : sourceTextHtml(c.subcategory, 'span')) +
+              '：' + fmtRate(c.share) + '（' + fmtUnits(c.count) + ' 条）</div>';
           });
           h += '</div></details>';
         } else {
@@ -691,7 +757,8 @@
         if (fieldChildren.length) {
           h += '<details class="tip-child"><summary>原文 / Original text</summary><div class="tip-child-list">';
           fieldChildren.forEach(function (c) {
-            h += '<div>' + esc(c.subcategory || '未注明') + '（' + fmtUnits(c.count) + ' 条）</div>';
+            h += '<div>' + sourceTextHtml(c.subcategory || '未注明 / Unspecified', 'span') +
+              '（' + fmtUnits(c.count) + ' 条）</div>';
           });
           h += '</div></details>';
         }
@@ -1328,7 +1395,7 @@
             '<thead><tr><th>原文 / Original text</th><th>数量 / Count</th><th>占一级类别 / Share</th></tr></thead><tbody>' +
             children.map(function (child) {
               var share = typeof child.share === 'number' && isFinite(child.share) ? fmtRate(child.share) : '—';
-              return '<tr><td class="source-text">' + esc(child.subcategory || '未注明 / Unspecified') + '</td><td>' + fmtUnits(child.count) +
+              return '<tr><td>' + sourceTextHtml(child.subcategory || '未注明 / Unspecified', 'span') + '</td><td>' + fmtUnits(child.count) +
                 '</td><td>' + share + '</td></tr>';
             }).join('') + '</tbody></table></div></details>';
         }).join('') + '</div></div>';
@@ -1535,7 +1602,7 @@
             var childShareText = (child.share !== null && child.share !== undefined && isFinite(Number(child.share)))
               ? fmtRate(child.share)
               : '—';
-            return '<tr><td>' + esc(child.subcategory) + '</td><td>' + fmtUnits(child.count) + '</td><td>' + childShareText + '</td></tr>';
+            return '<tr><td>' + sourceTextHtml(child.subcategory, 'span') + '</td><td>' + fmtUnits(child.count) + '</td><td>' + childShareText + '</td></tr>';
           }).join('') +
           '</tbody></table></div></details>';
       }).join('');
@@ -1561,7 +1628,7 @@
             '<thead><tr><th>原文 / Original text</th><th>数量 / Count</th><th>占一级类别 / Share</th></tr></thead><tbody>' +
             children.map(function (child) {
               var share = typeof child.share === 'number' && isFinite(child.share) ? fmtRate(child.share) : '—';
-              return '<tr><td class="source-text">' + esc(child.subcategory || '未注明 / Unspecified') + '</td><td>' + fmtUnits(child.count) +
+              return '<tr><td>' + sourceTextHtml(child.subcategory || '未注明 / Unspecified', 'span') + '</td><td>' + fmtUnits(child.count) +
                 '</td><td>' + share + '</td></tr>';
             }).join('') + '</tbody></table></div></details>';
         }).join('') + '</div></div>';
@@ -2033,6 +2100,7 @@
       var sku = chart.getAttribute('data-sku');
       var month = circle.getAttribute('data-month');
       tip.innerHTML = renderProductReasonTooltipHtml(activeSnapshot(), sku, month);
+      requestSourceTranslations(tip);
       tip.style.display = 'block';
       if (pin) {
         pinProductTip(tip);
@@ -2176,6 +2244,7 @@
       }
       if (state.view === 'Independent') {
         mainEl.innerHTML = renderIndependentHtml(snap, state);
+        requestSourceTranslations(mainEl);
         return;
       }
       var content = state.shop ?
@@ -2183,6 +2252,7 @@
         renderMatrixHtml(snap, state);
       mainEl.innerHTML = content + renderDiagnosticsHtml(snap);
       attachChartHover(mainEl);
+      requestSourceTranslations(mainEl);
     }
 
     function validateSnapshotShape(snap) {
@@ -2582,6 +2652,7 @@
       fmtUnits: fmtUnits,
       fmtRate: fmtRate,
       esc: esc,
+      requestSourceTranslations: requestSourceTranslations,
       matchesSkuSearch: matchesSkuSearch,
       monthLabel: monthLabel,
       renderBannerHtml: renderBannerHtml,

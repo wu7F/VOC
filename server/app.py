@@ -35,6 +35,7 @@ from . import eccang as eccang_module
 from . import eccang_sales, feishu_sales, sales_schedule
 from . import shop_filter
 from . import bitable_board, wayfair_board, independent_board
+from . import aftersale_translation
 from .aftersale_rates import report_rate, combine_rates
 from .aftersale_teams import combine_team_reports
 from . import feishu_sources as fsources
@@ -202,6 +203,27 @@ def api_auth_logout():
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(auth.COOKIE_NAME)
     return resp
+
+
+@app.post("/api/aftersale/translations")
+async def api_aftersale_translations(request: Request):
+    """Translate only bounded raw source text; returns aligned translations or nulls."""
+    configured = aftersale_translation.is_configured()
+    if not configured:
+        return {"enabled": False, "translations": []}
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"enabled": True, "translations": []}, status_code=400)
+    values = payload.get("texts") if isinstance(payload, dict) else None
+    if not isinstance(values, list):
+        return JSONResponse({"enabled": True, "translations": []}, status_code=400)
+    # Translate no more than one bounded page per request. Invalid values stay null.
+    bounded = values[:aftersale_translation.MAX_TRANSLATION_ITEMS]
+    safe_texts = [value if isinstance(value, str) and len(value) <= aftersale_translation.MAX_TEXT_CHARS else ""
+                  for value in bounded]
+    translations = await asyncio.to_thread(aftersale_translation.translate_texts, safe_texts)
+    return {"enabled": True, "translations": translations}
 
 
 # ---------------------------------------------------------------------------
