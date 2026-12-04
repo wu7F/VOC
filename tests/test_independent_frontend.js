@@ -22,6 +22,11 @@ const snapshot = {
       { sku: '全部 SKU', month: '2026-11', category: '缺件', count: 1, share: 50 },
       { sku: '全部 SKU', month: '全部月份', category: '破损', count: 3, share: 75 },
       { sku: '全部 SKU', month: '全部月份', category: '缺件', count: 1, share: 25 }
+    ], detail_items: [
+      { sku: 'S1', month: '2026-11', category: '破损', subcategory: 'Outer carton crushed.', count: 1, share: 100 },
+      { sku: 'S1', month: '2026-11', category: '缺件', subcategory: '未注明', count: 1, share: 100 },
+      { sku: '全部 SKU', month: '2026-11', category: '破损', subcategory: 'Outer carton crushed.', count: 1, share: 100 },
+      { sku: '全部 SKU', month: '全部月份', category: '破损', subcategory: 'Outer carton crushed.', count: 3, share: 75 }
     ] }
   },
   diagnostics: []
@@ -37,6 +42,8 @@ assert(allHtml.includes('低售后率') && allHtml.includes('高售后率'), 'si
 assert(allHtml.includes('background:color-mix(in srgb, var(--accent) 85%, var(--fill))'), 'rate cells use the shared heatmap scale');
 assert(allHtml.includes('data-bind="independent-month" data-month="2026-11"'), 'aggregate month cells remain clickable');
 assert(allHtml.includes('2/4'), 'aggregate row shows aftersale count over sales denominator');
+assert(allHtml.includes('二级原因明细 / Raw detail') && allHtml.includes('Outer carton crushed.'), 'independent page shows original detail verbatim');
+assert(allHtml.includes('原文 / Original text') && allHtml.includes('数量 / Count'), 'independent detail headers are bilingual');
 assert(allHtml.includes('合计售后率') && allHtml.includes('class="rate-emphasis">20.00%</td>'), 'matrix row includes larger aggregate rate at the right edge');
 assert(allHtml.includes('表示该月没有销量'), 'legend explains months with no sales');
 assert(allHtml.indexOf('<tr><td class="n">S2</td>') < allHtml.indexOf('<tr><td class="n">S1</td>'), 'SKU rows sort by aggregate rate descending');
@@ -56,6 +63,7 @@ assert(monthHtml.includes('2026-11 售后归因'));
 const skuHtml = board.renderIndependentHtml(snapshot, { independentMonth: '2026-11', independentSku: 'S1' });
 assert(skuHtml.includes('S1 当月原因'));
 assert(skuHtml.includes('破损'));
+assert(skuHtml.includes('Outer carton crushed.'), 'selected SKU detail displays exact source text');
 assert(!skuHtml.includes('缺件</text>'), 'selected SKU excludes other SKU reasons');
 assert(skuHtml.includes('S1 月度售后率折线图'), 'selecting SKU updates chart to SKU monthly return rate');
 

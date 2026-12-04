@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """售后实时聚合（只读）：从两张售后表读取记录，按店铺/SKU/月份聚合分子与原因。
 
-本模块不写表、不推送、不调用 LLM，也不返回任何原始行或原文。
+本模块不写表、不推送、不调用 LLM；原文只按完全相同文本聚合后提供给二级明细。
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from . import component_sales
 from .bitable_board import fetch_records, fetch_fields, BoardError
 from .aftersale import _reason_category
 from .aftersale_teams import TEAM_MEMBERS
-from .reason_detail import reason_subcategory
 
 UTC8 = timezone(timedelta(hours=8), "Asia/Shanghai")
 
@@ -135,6 +134,15 @@ def _text(v) -> str:
     if isinstance(v, (int, float)):
         return str(v).strip()
     return ""
+
+
+def _source_detail(v) -> str:
+    """Keep source text verbatim; use the fallback only for empty/blank values."""
+    if isinstance(v, str):
+        return v if v.strip() else "未注明 / Unspecified"
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    return "未注明 / Unspecified"
 
 
 def _canonical_account(label: str):
@@ -355,6 +363,7 @@ def _empty_result(fetched_at, diagnostics):
             "items": None,
             "subcategory_items": None,
             "field_items": None,
+            "field_detail_items": None,
             "field_record_count": None,
             "legacy_record_count": None,
             "cutover_month": REASON_FIELD_CUTOVER_MONTH,
@@ -446,6 +455,11 @@ def build_aftersale_live(token, app_token, pair_map, sales_snapshot,
             diagnostics.append(_diag("error", "field_missing",
                                      "售后源表缺少必需原因字段，售后实时数据未接入。"))
             return _empty_result(fetched_at, diagnostics)
+        original_meta = field_meta.get("原文")
+        if not isinstance(original_meta, dict) or original_meta.get("type") != 1:
+            diagnostics.append(_diag("error", "field_missing",
+                                     "售后源表缺少必需原文字段，售后实时数据未接入。"))
+            return _empty_result(fetched_at, diagnostics)
 
         # 2b. 读取记录
         try:
@@ -490,8 +504,9 @@ def build_aftersale_live(token, app_token, pair_map, sales_snapshot,
     num_by_store_month_sku = {}   # (account, month, sku) -> count
     num_by_store_sku = {}         # (account, sku) -> count
     reason_by_store_sku_month = {}  # (account, sku, month, category) -> count
-    reason_detail_counter = {}      # (account, sku, month, category, subcategory) -> count
+    reason_detail_counter = {}      # (account, sku, month, category, exact raw text) -> count
     reason_field_counter = {}       # (account, sku, month, label) -> count
+    field_detail_counter = {}       # (account, sku, month, label, exact raw text) -> count
     field_record_count = 0
     legacy_record_count = 0
     max_month = None
@@ -636,17 +651,21 @@ def build_aftersale_live(token, app_token, pair_map, sales_snapshot,
         # 原因策略按原始事件月份分支，而非回退后的 assigned_month。
         if event_month >= REASON_FIELD_CUTOVER_MONTH:
             field_record_count += 1
-            for label in _split_reason_field(fields.get(REASON_FIELD_NAME)):
+            labels = _split_reason_field(fields.get(REASON_FIELD_NAME))
+            for label in labels:
                 key_f = (account, matched_sku, assigned_month, label)
                 reason_field_counter[key_f] = reason_field_counter.get(key_f, 0) + 1
+                detail = _source_detail(raw_text)
+                key_fd = (account, matched_sku, assigned_month, label, detail)
+                field_detail_counter[key_fd] = field_detail_counter.get(key_fd, 0) + 1
         else:
             legacy_record_count += 1
             raw_text_str = _text(raw_text)
             category = _reason_category(raw_text_str) or "未注明原因"
-            subcategory = reason_subcategory(category, raw_text_str)
             key_rm = (account, matched_sku, assigned_month, category)
             reason_by_store_sku_month[key_rm] = reason_by_store_sku_month.get(key_rm, 0) + 1
-            key_sm_detail = (account, matched_sku, assigned_month, category, subcategory)
+            detail = _source_detail(raw_text)
+            key_sm_detail = (account, matched_sku, assigned_month, category, detail)
             reason_detail_counter[key_sm_detail] = reason_detail_counter.get(key_sm_detail, 0) + 1
 
         if max_month is None or assigned_month > max_month:
@@ -746,7 +765,8 @@ def build_aftersale_live(token, app_token, pair_map, sales_snapshot,
             "share": share,
         })
 
-    # subcategory_items: additive read-only child breakdown; share is percent of PARENT category
+    # subcategory_items carries verbatim source text grouped under unchanged primary categories.
+    # Shares retain the parent-category denominator.
     subcategory_items = []
     for (account, sku, month, category, subcategory), cnt in sorted(reason_detail_counter.items()):
         parent_total = reason_by_store_sku_month.get((account, sku, month, category), 0)
@@ -759,6 +779,23 @@ def build_aftersale_live(token, app_token, pair_map, sales_snapshot,
             "subcategory": subcategory,
             "count": cnt,
             "share": sub_share,
+        })
+
+    field_detail_totals = {}
+    for (account, sku, month, label, _detail), cnt in field_detail_counter.items():
+        key = (account, sku, month, label)
+        field_detail_totals[key] = field_detail_totals.get(key, 0) + cnt
+    field_detail_items = []
+    for (account, sku, month, label, detail), cnt in sorted(field_detail_counter.items()):
+        total = field_detail_totals.get((account, sku, month, label), 0)
+        field_detail_items.append({
+            "account": account,
+            "sku": sku,
+            "month": month,
+            "category": label,
+            "subcategory": detail,
+            "count": cnt,
+            "share": round(cnt * 100.0 / total, 4) if total > 0 else None,
         })
 
     # field_items: 新原因字段扁平标签；share 分母为同 account+sku+assignedmonth 的标签出现总数。
@@ -820,11 +857,12 @@ def build_aftersale_live(token, app_token, pair_map, sales_snapshot,
             "items": reasons_items,
             "subcategory_items": subcategory_items,
             "field_items": field_items,
+            "field_detail_items": field_detail_items,
             "field_record_count": field_record_count,
             "legacy_record_count": legacy_record_count,
             "cutover_month": REASON_FIELD_CUTOVER_MONTH,
             "field_name": REASON_FIELD_NAME,
-            "message": "原因占比按当前SKU、店铺和月份展示；只返回聚合类别和数量。",
+            "message": "原因按当前 SKU、店铺和月份展示；二级原文按完全相同文本聚合。",
         },
         "diagnostics": diagnostics,
     }
@@ -864,6 +902,7 @@ def load(token, app_token, pair_map, sales_snapshot, http=None,
                 "items": None,
                 "subcategory_items": None,
                 "field_items": None,
+                "field_detail_items": None,
                 "field_record_count": None,
                 "legacy_record_count": None,
                 "cutover_month": REASON_FIELD_CUTOVER_MONTH,

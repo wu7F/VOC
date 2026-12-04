@@ -24,9 +24,9 @@ SALES = [
 ]
 
 RETURNS = [
-    {"fields": {"SKU": "S1", "订单时间": ms(2026, 11, 1), "内容要点-文本格式": "缺件,破损；包装"}},
-    {"fields": {"SKU": "S1", "订单时间": ms(2026, 11, 1), "内容要点-文本格式": ""}},
-    {"fields": {"SKU": "S2", "订单时间": ms(2026, 12, 1), "内容要点-文本格式": "功能故障"}},
+    {"fields": {"SKU": "S1", "订单时间": ms(2026, 11, 1), "内容要点-文本格式": "缺件,破损；包装", "问题详细描述": "Outer carton crushed."}},
+    {"fields": {"SKU": "S1", "订单时间": ms(2026, 11, 1), "内容要点-文本格式": "", "问题详细描述": "Outer carton crushed."}},
+    {"fields": {"SKU": "S2", "订单时间": ms(2026, 12, 1), "内容要点-文本格式": "功能故障", "问题详细描述": ""}},
 ]
 
 
@@ -62,6 +62,12 @@ class IndependentBoardTests(unittest.TestCase):
         self.assertEqual(sum(item["count"] for item in result["independent"]["reasons"]["field_items"]), 15)
         labels = {item["category"] for item in result["independent"]["reasons"]["field_items"]}
         self.assertEqual(labels, {"缺件", "破损", "包装", "未注明", "功能故障"})
+        details = result["independent"]["reasons"]["detail_items"]
+        grouped = {(item["sku"], item["month"], item["category"], item["subcategory"]): item["count"]
+                   for item in details}
+        self.assertEqual(grouped[("S1", "2026-11", "缺件", "Outer carton crushed.")], 1)
+        self.assertEqual(grouped[("S1", "2026-11", "未注明", "Outer carton crushed.")], 1)
+        self.assertEqual(grouped[("S2", "2026-12", "功能故障", "未注明 / Unspecified")], 1)
 
     def test_no_sales_month_is_unknown(self):
         sales = [{"fields": {"SKU": "S1", "订单时间": ms(2026, 11, 1)}}]

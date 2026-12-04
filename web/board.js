@@ -551,9 +551,12 @@
     var primary = Object.create(null);
     var secondary = Object.create(null);
     var fieldPrimary = Object.create(null);
+    var fieldSecondary = Object.create(null);
     var items = Array.isArray(snapshot.aftersale.reasons.items) ? snapshot.aftersale.reasons.items : [];
     var subcategoryItems = Array.isArray(snapshot.aftersale.reasons.subcategory_items) ? snapshot.aftersale.reasons.subcategory_items : [];
     var fieldItems = (!wayfair && Array.isArray(snapshot.aftersale.reasons.field_items)) ? snapshot.aftersale.reasons.field_items : [];
+    var fieldDetailItems = (!wayfair && Array.isArray(snapshot.aftersale.reasons.field_detail_items))
+      ? snapshot.aftersale.reasons.field_detail_items : [];
     items.forEach(function (r) {
       if (!r || !teamAccounts[r.account] || String(r.sku) !== String(sku) || String(r.month) !== String(month)) return;
       if (!r.category || typeof r.count !== 'number' || !isFinite(r.count) || r.count <= 0) return;
@@ -569,6 +572,12 @@
       if (!r || !teamAccounts[r.account] || String(r.sku) !== String(sku) || String(r.month) !== String(month)) return;
       if (!r.category || typeof r.count !== 'number' || !isFinite(r.count) || r.count <= 0) return;
       fieldPrimary[r.category] = (fieldPrimary[r.category] || 0) + r.count;
+    });
+    fieldDetailItems.forEach(function (r) {
+      if (!r || !teamAccounts[r.account] || String(r.sku) !== String(sku) || String(r.month) !== String(month)) return;
+      if (!r.category || !r.subcategory || typeof r.count !== 'number' || !isFinite(r.count) || r.count <= 0) return;
+      var k = JSON.stringify([r.category, r.subcategory]);
+      fieldSecondary[k] = (fieldSecondary[k] || 0) + r.count;
     });
     var total = 0;
     Object.keys(primary).forEach(function (category) {
@@ -602,13 +611,25 @@
       var share = fieldTotal > 0 ? count / fieldTotal * 100 : 0;
       return { category: category, count: count, share: share };
     }).sort(function (a, b) { return b.share - a.share; });
+    var fieldDetailOut = Object.keys(fieldSecondary).map(function (k) {
+      var parts = JSON.parse(k);
+      var category = parts[0], subcategory = parts[1], count = fieldSecondary[k];
+      var parentCount = fieldPrimary[category] || 0;
+      return { category: category, subcategory: subcategory, count: count,
+        share: parentCount > 0 ? count / parentCount * 100 : 0 };
+    }).sort(function (a, b) {
+      if (a.category !== b.category) return a.category.localeCompare(b.category);
+      return b.count - a.count || a.subcategory.localeCompare(b.subcategory);
+    });
     var out = { connected: true, items: primaryOut, subcategory_items: secondaryOut };
     if (!wayfair && Array.isArray(snapshot.aftersale.reasons.field_items)) out.field_items = fieldOut;
+    if (!wayfair && Array.isArray(snapshot.aftersale.reasons.field_detail_items)) out.field_detail_items = fieldDetailOut;
     return out;
   }
 
   function renderProductReasonTooltipHtml(snapshot, sku, month) {
     var aggregated = aggregateProductReasons(snapshot, sku, month);
+    var isWayfair = snapshotPlatform(snapshot) === 'Wayfair';
     var productName = '';
     if (snapshot && Array.isArray(snapshot.products)) {
       snapshot.products.forEach(function (p) {
@@ -646,7 +667,7 @@
           return c.category === r.category;
         });
         if (children.length) {
-          h += '<details class="tip-child"><summary>二级原因（占该一级类别）</summary><div class="tip-child-list">';
+          h += '<details class="tip-child"><summary>' + (isWayfair ? '二级原因（占该一级类别）' : '原文 / Original text（占该一级类别 / share）') + '</summary><div class="tip-child-list">';
           children.forEach(function (c) {
             h += '<div>' + esc(c.subcategory) + '：' + fmtRate(c.share) + '（' + fmtUnits(c.count) + ' 条）</div>';
           });
@@ -664,6 +685,16 @@
       h += '<div class="tip-section-label">原始售后日期：2026年10月起</div>';
       fieldItems.forEach(function (r) {
         h += '<div>' + esc(r.category) + '：' + fmtRate(r.share) + '（' + fmtUnits(r.count) + ' 条）</div>';
+        var fieldChildren = (aggregated.field_detail_items || []).filter(function (c) {
+          return c.category === r.category;
+        });
+        if (fieldChildren.length) {
+          h += '<details class="tip-child"><summary>原文 / Original text</summary><div class="tip-child-list">';
+          fieldChildren.forEach(function (c) {
+            h += '<div>' + esc(c.subcategory || '未注明') + '（' + fmtUnits(c.count) + ' 条）</div>';
+          });
+          h += '</div></details>';
+        }
       });
       h += '<div class="tip-note">占比按原因次数计算；售后分子仍每条记录计1。</div>';
     }
@@ -862,6 +893,17 @@
           share: c.share
         };
       });
+      var fieldDetailItems = (reasonAgg.field_detail_items || []).map(function (c) {
+        return {
+          account: '__amazon_total__',
+          sku: selected.sku,
+          month: month,
+          category: c.category,
+          subcategory: c.subcategory,
+          count: c.count,
+          share: c.share
+        };
+      });
       h += renderReasonSectionHtml({
         snapshot: snapshot,
         account: '__amazon_total__',
@@ -871,7 +913,8 @@
         connected: reasonAgg.connected,
         parentItems: reasonAgg.items || [],
         subcategoryItems: subcategoryItems,
-        fieldItems: reasonAgg.field_items || []
+        fieldItems: reasonAgg.field_items || [],
+        fieldDetailItems: fieldDetailItems
       });
       h += '</div>';
       h += '<div class="card"><h3>' + esc(selDisplay) + ' 月度售后率</h3>';
@@ -1170,6 +1213,8 @@
     var skuRows = Array.isArray(data.sku_month) ? data.sku_month : [];
     var reasons = data.reasons && Array.isArray(data.reasons.field_items)
       ? data.reasons.field_items : [];
+    var reasonDetails = data.reasons && Array.isArray(data.reasons.detail_items)
+      ? data.reasons.detail_items : [];
     var totalSales = 0, totalReturns = 0;
     months.forEach(function (month) {
       var cell = totals[month] || {};
@@ -1266,6 +1311,27 @@
       h += '<p class="nac">暂无可归因的售后原因。</p>';
     } else {
       h += renderReasonPieAndPrimaryTableHtml(reasonRows, selectedSku ? selectedSku + ' 当月原因' : '全部 SKU 当月原因');
+      var detailScopeSku = selectedSku || '全部 SKU';
+      var detailScopeMonth = selectedMonth || '全部月份';
+      var scopedDetails = reasonDetails.filter(function (item) {
+        return item && item.sku === detailScopeSku && item.month === detailScopeMonth;
+      });
+      h += '<div class="reason-secondary"><h4>二级原因明细 / Raw detail</h4>' +
+        '<p>原文按原样显示；相同文字合并计数。 / Source text is shown verbatim; identical text is grouped.</p>' +
+        '<div class="reason-secondary-list">' + reasonRows.map(function (parent) {
+          var children = scopedDetails.filter(function (item) { return item.category === parent.category; });
+          var title = '<h5>' + esc(parent.category) + '（' + fmtUnits(parent.count) + ' 条 · ' + fmtRate(parent.share) + '）</h5>';
+          if (!children.length) return '<details class="reason-child"><summary>' + title +
+            '</summary><p class="nac">未注明 / Unspecified</p></details>';
+          return '<details class="reason-child"><summary>' + title + '</summary>' +
+            '<div class="reason-child-table-wrap"><table class="reason-table reason-child-table">' +
+            '<thead><tr><th>原文 / Original text</th><th>数量 / Count</th><th>占一级类别 / Share</th></tr></thead><tbody>' +
+            children.map(function (child) {
+              var share = typeof child.share === 'number' && isFinite(child.share) ? fmtRate(child.share) : '—';
+              return '<tr><td class="source-text">' + esc(child.subcategory || '未注明 / Unspecified') + '</td><td>' + fmtUnits(child.count) +
+                '</td><td>' + share + '</td></tr>';
+            }).join('') + '</tbody></table></div></details>';
+        }).join('') + '</div></div>';
     }
     h += '</div>';
     var independentRateSeries;
@@ -1381,12 +1447,17 @@
     var connected = !!(snapshot.aftersale && snapshot.aftersale.connected && reasons && reasons.connected);
     var subcategoryItems = (reasons && Array.isArray(reasons.subcategory_items))
       ? reasons.subcategory_items : [];
+    var fieldDetailItems = (reasons && Array.isArray(reasons.field_detail_items))
+      ? reasons.field_detail_items : [];
 
     var parentItems = (reasons && Array.isArray(reasons.items) ? reasons.items : []).filter(function (r) {
       return r && r.account === account && r.sku === sku && r.month === month;
     });
     var isNewContract = snapshotPlatform(snapshot) !== 'Wayfair' && !!(reasons && Array.isArray(reasons.field_items));
     var fieldItems = isNewContract ? reasons.field_items.filter(function (r) {
+      return r && r.account === account && r.sku === sku && r.month === month;
+    }) : [];
+    fieldDetailItems = isNewContract ? fieldDetailItems.filter(function (r) {
       return r && r.account === account && r.sku === sku && r.month === month;
     }) : [];
 
@@ -1399,7 +1470,8 @@
       connected: connected,
       parentItems: parentItems,
       subcategoryItems: subcategoryItems,
-      fieldItems: fieldItems
+      fieldItems: fieldItems,
+      fieldDetailItems: fieldDetailItems
     });
   }
 
@@ -1409,6 +1481,7 @@
     var reasons = ctx.reasons;
     var parentItems = ctx.parentItems || [];
     var subcategoryItems = ctx.subcategoryItems || [];
+    var fieldDetailItems = ctx.fieldDetailItems || [];
     var isNewContract = !!(ctx.snapshot && snapshotPlatform(ctx.snapshot) !== 'Wayfair' && reasons && Array.isArray(reasons.field_items));
     var fieldItems = isNewContract ? (ctx.fieldItems || []) : [];
 
@@ -1430,17 +1503,18 @@
 
     var h = '';
     if (isNewContract) {
-      h += '<h4>原始售后日期：2026年10月前</h4>';
+      h += '<h4>原始售后日期：2026年10月前 / Source aftersale date: before Oct 2026</h4>';
     }
     if (parentItems.length) {
       h += '<div class="reason-layout">';
       h += renderReasonPieAndPrimaryTableHtml(parentItems, '售后原因占比');
       h += '<div class="reason-secondary">';
-      h += '<h4>二级原因明细</h4>';
-      if (ctx.snapshot && snapshotPlatform(ctx.snapshot) === 'Wayfair') {
+      var isWayfair = ctx.snapshot && snapshotPlatform(ctx.snapshot) === 'Wayfair';
+      h += isWayfair ? '<h4>二级原因明细</h4>' : '<h4>二级原因明细 / Secondary reason details</h4>';
+      if (isWayfair) {
         h += '<p>一级和二级均来自售后原因字段的已批准归并。二级占比为占该一级类别的百分比。</p>';
       } else {
-        h += '<p>二级原因按关键词归类；未命中不猜测。二级占比为占该一级类别的百分比。</p>';
+        h += '<p>原文按原样显示；相同文字合并计数。 / Source text is shown verbatim; identical text is grouped.</p>';
       }
       h += '<div class="reason-secondary-list">';
       h += parentItems.map(function (parent) {
@@ -1456,7 +1530,7 @@
         }
         return '<details class="reason-child"><summary>' + title + '</summary>' +
           '<div class="reason-child-table-wrap"><table class="reason-table reason-child-table">' +
-          '<thead><tr><th>二级类别</th><th>数量</th><th>占一级类别</th></tr></thead><tbody>' +
+          '<thead><tr>' + (isWayfair ? '<th>二级类别</th><th>数量</th><th>占一级类别</th>' : '<th>原文 / Original text</th><th>数量 / Count</th><th>占一级类别 / Share</th>') + '</tr></thead><tbody>' +
           children.map(function (child) {
             var childShareText = (child.share !== null && child.share !== undefined && isFinite(Number(child.share)))
               ? fmtRate(child.share)
@@ -1473,7 +1547,24 @@
       h += '<div class="reason-field-layout">';
       h += '<h4>原始售后日期：2026年10月起</h4>';
       if (fieldItems.length) {
-        h += renderReasonPieAndPrimaryTableHtml(fieldItems, '内容要点原因占比', '原因');
+        h += renderReasonPieAndPrimaryTableHtml(fieldItems, '内容要点原因占比 / Primary reasons', '原因 / Reason');
+        h += '<div class="reason-secondary"><h4>二级原因明细 / Raw detail</h4>';
+        h += '<div class="reason-secondary-list">' + fieldItems.map(function (parent) {
+          var children = fieldDetailItems.filter(function (child) {
+            return child && child.category === parent.category;
+          });
+          var title = '<h5>' + esc(parent.category) + '（' + fmtUnits(parent.count) + ' 条 · ' + fmtRate(parent.share) + '）</h5>';
+          if (!children.length) return '<details class="reason-child"><summary>' + title +
+            '</summary><p class="nac">未注明 / Unspecified</p></details>';
+          return '<details class="reason-child"><summary>' + title + '</summary>' +
+            '<div class="reason-child-table-wrap"><table class="reason-table reason-child-table">' +
+            '<thead><tr><th>原文 / Original text</th><th>数量 / Count</th><th>占一级类别 / Share</th></tr></thead><tbody>' +
+            children.map(function (child) {
+              var share = typeof child.share === 'number' && isFinite(child.share) ? fmtRate(child.share) : '—';
+              return '<tr><td class="source-text">' + esc(child.subcategory || '未注明 / Unspecified') + '</td><td>' + fmtUnits(child.count) +
+                '</td><td>' + share + '</td></tr>';
+            }).join('') + '</tbody></table></div></details>';
+        }).join('') + '</div></div>';
         h += '<p class="tip-note">多个原因各计1次；占比按原因次数计算，售后分子仍每条记录计1。</p>';
       } else {
         h += '<p class="nac">—</p>';
@@ -1709,8 +1800,11 @@
     var reasonFieldItems = reasons && Array.isArray(reasons.field_items) ? reasons.field_items.filter(function (r) {
       return r && r.account === shop.account && r.sku === sku.sku && r.month === month;
     }) : [];
+    var reasonFieldDetailItems = reasons && Array.isArray(reasons.field_detail_items) ? reasons.field_detail_items.filter(function (r) {
+      return r && r.account === shop.account && r.sku === sku.sku && r.month === month;
+    }) : [];
     var reasonsConnected = !!(aftersaleConnected && reasons && reasons.connected);
-    h += '<p>' + esc(shop.account) + ' · ' + esc(month) + ' · 当前SKU 的售后原因占比；仅显示服务端汇总类别，不显示原文。</p>';
+    h += '<p>' + esc(shop.account) + ' · ' + esc(month) + ' · 当前 SKU 的一级原因与归并原文。 / Primary reasons and grouped source text for this SKU.</p>';
     h += renderReasonSectionHtml({
       snapshot: snapshot,
       account: shop.account,
@@ -1721,6 +1815,7 @@
       parentItems: reasonItems,
       subcategoryItems: (reasons && Array.isArray(reasons.subcategory_items)) ? reasons.subcategory_items : [],
       fieldItems: reasonFieldItems,
+      fieldDetailItems: reasonFieldDetailItems,
       scopeLabel: shop.account + ' · ' + month + ' · 当前SKU'
     });
     h += '</div>';

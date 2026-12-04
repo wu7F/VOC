@@ -155,12 +155,12 @@ class AmazonReasonFieldTests(unittest.TestCase):
                 finally:
                     al.fetch_fields = old
 
-    def test_no_raw_complaint_or_record_ids_in_result(self):
+    def test_grouped_original_text_is_returned_but_record_ids_are_not(self):
         self.rows[al.AFTERSALE_TABLE_1] = [
             self._rec('secret-id-1', 'SELLER-A', '2026-10-06', text='private-raw-text', new='包装破损')]
         r = self.run_result()
         blob = json.dumps(r, ensure_ascii=False)
-        self.assertNotIn('private-raw-text', blob)
+        self.assertIn('private-raw-text', blob)
         self.assertNotIn('secret-id-1', blob)
 
     def test_actual_source_filters_unchanged(self):

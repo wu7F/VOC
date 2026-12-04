@@ -150,7 +150,7 @@ class AggregateDetailTests(unittest.TestCase):
             self.assertEqual(sum(c['count'] for c in children), parent['count'])
             for child in children:
                 self.assertEqual(child['share'], round(child['count'] * 100 / parent['count'], 4))
-        self.assertTrue(any(c['subcategory'] == UNKNOWN for c in out['reasons']['subcategory_items']))
+        self.assertTrue(any(c['subcategory'] == 'product damaged' for c in out['reasons']['subcategory_items']))
 
     def test_month_shift_and_scope_use_existing_assignment(self):
         self.add('box was damaged')  # May is explicit zero -> April
@@ -161,11 +161,20 @@ class AggregateDetailTests(unittest.TestCase):
         self.assertFalse(any(c['month'] == '2026-05' for c in items))
         self.assertEqual(sum(c['count'] for c in items), 3)
 
-    def test_aggregate_response_never_exposes_source_details(self):
-        self.add('wrong color PRIVATE-CUSTOMER-EMAIL-AND-ORDER')
+    def test_source_details_are_exact_grouped_text_and_primary_counts_are_unchanged(self):
+        self.add('wrong color PRIVATE-SYNTHETIC-DETAIL')
+        self.add('wrong color PRIVATE-SYNTHETIC-DETAIL')
+        self.add('wrong color')
         out = self.result()
+        self.assertEqual(out['summary']['numerator'], 3)
+        self.assertEqual(out['summary']['denominator'], 240)
+        self.assertEqual(out['summary']['rate'], 1.25)
+        details = {item['subcategory']: item['count'] for item in out['reasons']['subcategory_items']}
+        self.assertEqual(details['wrong color PRIVATE-SYNTHETIC-DETAIL'], 2)
+        self.assertEqual(details['wrong color'], 1)
+        self.assertEqual(sum(details.values()), 3)
         raw = json.dumps(out, ensure_ascii=False)
-        self.assertNotIn('PRIVATE-', raw)
+        self.assertNotIn('PRIVATE-CUSTOMER-EMAIL-AND-ORDER', raw)
         for item in out['reasons']['subcategory_items']:
             self.assertEqual(set(item), {'account', 'sku', 'month', 'category', 'subcategory', 'count', 'share'})
 

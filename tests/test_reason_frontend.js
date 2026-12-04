@@ -63,12 +63,12 @@ test('exact account SKU and month filter excludes sibling values in both levels'
   assert.match(html, /good-child/);
   assert.doesNotMatch(html, /wrongSKU|wrongMonth|wrongShop|bad-child|99/);
 });
-test('secondary share is clearly scoped to parent and fallback never invents counts', () => {
+test('source-text share is clearly scoped to parent and fallback never invents counts', () => {
   const data = snap([row('damage', 2, 40), row('fault', 3, 60)]);
   data.aftersale.reasons.subcategory_items = [{ ...row('damage', 1, 50), subcategory: '包装破损' },
     { ...row('damage', 1, 50), subcategory: '其他（未细分）' }];
   const html = render(data);
-  assert.match(html, /占该一级类别/);
+  assert.match(html, /占一级类别 \/ Share/);
   assert.match(html, /50\.00%/);
   assert.match(html, /二级原因未接入/);
   assert.match(html, /其他（未细分）/);

@@ -243,7 +243,8 @@ class ComponentAftersaleIntegrationTests(unittest.TestCase):
         self.assertTrue(any(x['month'] == '2026-04' and x['numerator'] == 1 and x['denominator'] == 8 for x in result['sku_store_month']))
         self.assertFalse(any(x['sku'] == 'SRT01-BR' for x in result['sku_store_month']))
         self.assertEqual(result['reasons']['items'][0]['month'], '2026-04')
-        self.assertNotIn('private', json.dumps(result))
+        self.assertIn('private synthetic damage', json.dumps(result))
+        self.assertNotIn('synthetic-private-id', json.dumps(result))
         self.assertEqual(shop(s, 'xingshan_US')['units_known'], 160)  # Existing headline includes T01.
 
 

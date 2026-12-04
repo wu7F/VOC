@@ -23,7 +23,11 @@ function detailReasons() {
   return { connected: true,
     items: [legacy('破损损坏', 1, 100)],
     subcategory_items: [{ account: 'a', sku: 's', month: '2026-04', category: '破损损坏', subcategory: '包装破损', count: 1, share: 100 }],
-    field_items: [flat('包装破损', 1, 50), flat('铁架变形', 1, 50)] };
+    field_items: [flat('包装破损', 1, 50), flat('铁架变形', 1, 50)],
+    field_detail_items: [
+      { account: 'a', sku: 's', month: '2026-04', category: '包装破损', subcategory: 'Outer carton crushed.', count: 2, share: 66.6667 },
+      { account: 'a', sku: 's', month: '2026-04', category: '包装破损', subcategory: 'Two parts missing.', count: 1, share: 33.3333 }
+    ] };
 }
 
 test('only flat in Apr renders new pie and old empty cohort dash', () => {
@@ -72,6 +76,8 @@ test('actual renderDetailHtml new field path and selection filters', () => {
   assert.match(card, /包装破损/);
   assert.match(card, /铁架变形/);
   assert.match(card, /破损损坏/);
+  assert.match(card, /Outer carton crushed\./);
+  assert.match(card, /原文 \/ Original text/);
   const other = detailReasons();
   other.field_items.push(flat('外店', 9, 100, { account: 'z' }));
   const html2 = board.renderDetailHtml(detailSnap(other), { shop: 'a', month: '2026-04', selectedSku: 's' });

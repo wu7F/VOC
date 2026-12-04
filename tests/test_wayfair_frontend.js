@@ -96,6 +96,7 @@ async function harness() {
   const detail = board.renderDetailHtml(snap, {view: 'Wayfair', shop: 'Wayfair玺家', month: '2026-04', selectedSku: 'CANON'});
   assert.ok(detail.includes('<svg') && detail.includes('16.55%'));
   assert.ok(!detail.includes('二级按关键词'));
+  assert.ok(detail.includes('<th>二级类别</th>') && !detail.includes('Original text'), 'Wayfair keeps its approved secondary mapping presentation');
   assert.equal(JSON.stringify(snap), original, 'render不得修改来源快照');
 
   const h = await harness();
