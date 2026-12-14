@@ -85,7 +85,10 @@
     try {
       const status = await fetchJson('/api/batch-aftersale/status', {cache:'no-store'});
       if (status.state === 'running') {
-        $('#sourceStatus').textContent = status.message || '后台读取中…';
+        const step = status.step ? ` · ${status.step}` : '';
+        const requests = Number.isFinite(Number(status.requests_sent)) ? ` · 已发请求 ${num(status.requests_sent)}` : '';
+        const elapsed = Number.isFinite(Number(status.elapsed_seconds)) ? ` · 已用 ${num(status.elapsed_seconds)} 秒` : '';
+        $('#sourceStatus').textContent = `${status.message || '后台读取中…'}${step}${requests}${elapsed}`;
         $('#refresh').disabled = true;
         setTimeout(pollRefreshStatus, 2000);
         return;

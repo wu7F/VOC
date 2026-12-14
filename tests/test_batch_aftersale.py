@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 from server import batch_aftersale, feishu
 from server.batch_aftersale import build_dashboard, load_snapshot
@@ -271,7 +271,7 @@ class BatchAftersaleTests(unittest.TestCase):
             "aftersales": [{"订单号": "W1", "售后日期": "2026-08-02", "SKU": "SKU1"}],
         }
 
-        def fake_rows(_token, _spreadsheet, sheet, columns, _date_keys, stats):
+        def fake_rows(_token, _spreadsheet, sheet, columns, _date_keys, stats, **_kwargs):
             name = sheet["title"]
             stats.update({"rows_read": 1, "parseable_date_rows": 1,
                           "requests": 1, "grid_rows_scanned": 2,
@@ -289,7 +289,7 @@ class BatchAftersaleTests(unittest.TestCase):
               patch.object(feishu, "_sheets_of", side_effect=lambda _token, doc: order_sheets if doc == "orders-doc" else log_sheets),
               patch.object(batch_aftersale, "_iter_projected_rows", side_effect=fake_rows),
               patch.object(batch_aftersale, "_shipment_po_map",
-                           side_effect=lambda _app, _secret, target: (target.update(shipment_diagnostics) or {"R1": "PO1"}))):
+                           side_effect=lambda _app, _secret, target, **_kwargs: (target.update(shipment_diagnostics) or {"R1": "PO1"}))):
             result = batch_aftersale._build_live_snapshot("id", "secret")
 
         diagnostics = result["diagnostics"]
@@ -311,7 +311,7 @@ class BatchAftersaleTests(unittest.TestCase):
                                 "estimate": {"ok": True, "summary": {"batches": 1, "estimate": True},
                                               "batches": [], "events": []}}}
 
-            def fake_build(_app_id, _secret):
+            def fake_build(_app_id, _secret, **_kwargs):
                 entered.set()
                 release.wait(2)
                 return sample
@@ -348,6 +348,66 @@ class BatchAftersaleTests(unittest.TestCase):
                 time.sleep(0.01)
         self.assertEqual(status["state"], "failed")
         self.assertEqual(status["error"], "code=90221 oversized")
+        self.assertIn("requests_sent", status)
+        self.assertIn("elapsed_seconds", status)
+
+    def test_progress_reports_current_step_request_count_and_elapsed_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            progress = batch_aftersale._RefreshProgress(
+                Path(tmp), "job-1", "2026-12-14T10:00:00+08:00")
+            progress.set_step("订单 3/13 块")
+            timeout = progress.before_http_request()
+            self.assertGreater(timeout, 0)
+            lock_context = batch_aftersale.try_lock(tmp, batch_aftersale._TASK_LOCK_NAME)
+            self.assertTrue(lock_context.__enter__())
+            try:
+                status = batch_aftersale.read_refresh_status(tmp)
+            finally:
+                lock_context.__exit__(None, None, None)
+
+        self.assertEqual(status["state"], "running")
+        self.assertEqual(status["step"], "订单 3/13 块")
+        self.assertEqual(status["requests_sent"], 1)
+        self.assertGreaterEqual(status["elapsed_seconds"], 0)
+
+    def test_progress_stops_at_the_task_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            progress = batch_aftersale._RefreshProgress(
+                Path(tmp), "job-timeout", "2026-12-14T10:00:00+08:00")
+            progress.deadline = time.monotonic() - 0.01
+            with self.assertRaisesRegex(TimeoutError, "超过 15 分钟"):
+                progress.before_http_request()
+
+    def test_http_request_timeout_is_bounded_by_task_deadline(self):
+        observer = Mock(return_value=4.0)
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"ok":true}'
+        with patch.object(feishu.urllib.request, "urlopen", return_value=response) as urlopen:
+            with feishu.track_http_requests(observer):
+                self.assertEqual(feishu._http_json("https://example.invalid", timeout=30), {"ok": True})
+
+        observer.assert_called_once_with()
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 4.0)
+
+    def test_deadline_failure_is_persisted_with_original_message(self):
+        def expire_before_return(_app, _secret, progress=None):
+            progress.deadline = time.monotonic() - 0.01
+            return {"generated_at": "never", "diagnostics": {}, "views": {}}
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(batch_aftersale, "_build_live_snapshot", side_effect=expire_before_return):
+            batch_aftersale.start_refresh(tmp, "synthetic-app", "synthetic-secret")
+            for _ in range(100):
+                status = batch_aftersale.read_refresh_status(tmp)
+                if status["state"] == "failed":
+                    break
+                time.sleep(0.01)
+
+        self.assertEqual(status["state"], "failed")
+        self.assertEqual(status["error"], "后台读取超过 15 分钟，已中止。")
+        self.assertIn("step", status)
+        self.assertIn("requests_sent", status)
+        self.assertIn("elapsed_seconds", status)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import csv
+from contextlib import contextmanager
+from contextvars import ContextVar
 import io
 import json
 import os
@@ -34,6 +36,17 @@ _TOKEN_TTL = 5400  # 飞书 token 有效期 2h，这里留 30 分钟余量
 
 # 进程内 token 缓存：{app_id: (token, expire_ts)}
 _TOKENS: dict[str, tuple[str, float]] = {}
+_HTTP_REQUEST_OBSERVER = ContextVar("feishu_http_request_observer", default=None)
+
+
+@contextmanager
+def track_http_requests(observer):
+    """Optionally observe requests and bound their timeout for a background job."""
+    token = _HTTP_REQUEST_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _HTTP_REQUEST_OBSERVER.reset(token)
 
 
 class FeishuError(Exception):
@@ -154,6 +167,9 @@ def _explain(code, msg: str) -> str:
 
 def _http_json(url: str, *, method: str = "GET", body: dict | None = None,
                headers: dict | None = None, timeout: int = 30) -> dict:
+    observer = _HTTP_REQUEST_OBSERVER.get()
+    if observer is not None:
+        timeout = min(timeout, observer())
     data = None
     hdrs = {"Content-Type": "application/json; charset=utf-8"}
     if headers:

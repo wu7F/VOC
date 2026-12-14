@@ -37,6 +37,7 @@ SPECIAL_POS = {"ZJ2026-4-1", "ZN2026-7-6"}
 # about 40 requests. An all-empty chunk after populated rows ends the scan.
 READ_CHUNK_ROWS = 2000
 REQUEST_INTERVAL_SECONDS = 0.5
+REFRESH_TIMEOUT_SECONDS = 15 * 60
 RESULT_FILENAME = "batch_aftersale_result.json"
 STATUS_FILENAME = "batch_aftersale_refresh_status.json"
 _TASK_STATE_LOCK = threading.Lock()
@@ -48,6 +49,57 @@ ORDER_COLUMNS = ("订单号", "warehouse_order_code", "数据日期", "系统创
 LOG_COLUMNS = ("application_code", "ref_no", "receiving_code", "ibl_quantity_change",
                "数据日期", "ibl_add_time", "warehouse_desc", "warehouse_id", "product_barcode")
 AFTERSALE_COLUMNS = ("订单号", "售后日期", "SKU", "来源表")
+
+
+class _RefreshProgress:
+    def __init__(self, data_dir: Path, job_id: str, started_at: str):
+        self.data_dir = data_dir
+        self.job_id = job_id
+        self.started_at = started_at
+        self.started_monotonic = time.monotonic()
+        self.deadline = self.started_monotonic + REFRESH_TIMEOUT_SECONDS
+        self.requests_sent = 0
+        self.step = "准备读取"
+        self.lock = threading.Lock()
+
+    def elapsed_seconds(self) -> float:
+        return round(time.monotonic() - self.started_monotonic, 1)
+
+    def check_deadline(self) -> None:
+        if time.monotonic() >= self.deadline:
+            raise TimeoutError(f"后台读取超过 {REFRESH_TIMEOUT_SECONDS // 60} 分钟，已中止。")
+
+    def deadline_reached(self) -> bool:
+        return time.monotonic() >= self.deadline
+
+    def _write_running(self) -> None:
+        _atomic_json_write(_status_file(self.data_dir), {
+            "ok": True, "state": "running", "message": "读取中。",
+            "job_id": self.job_id, "started_at": self.started_at,
+            "step": self.step, "requests_sent": self.requests_sent,
+            "elapsed_seconds": self.elapsed_seconds(),
+        })
+
+    def set_step(self, step: str) -> None:
+        with self.lock:
+            self.check_deadline()
+            self.step = step
+            self._write_running()
+
+    def before_http_request(self) -> float:
+        with self.lock:
+            self.check_deadline()
+            self.requests_sent += 1
+            self._write_running()
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"后台读取超过 {REFRESH_TIMEOUT_SECONDS // 60} 分钟，已中止。")
+            return remaining
+
+    def final_fields(self) -> dict:
+        return {"job_id": self.job_id, "started_at": self.started_at,
+                "step": self.step, "requests_sent": self.requests_sent,
+                "elapsed_seconds": self.elapsed_seconds()}
 
 
 def _text(value) -> str:
@@ -135,7 +187,9 @@ def _pace_value_request() -> None:
 
 def _iter_sheet_value_chunks(token: str, spreadsheet_token: str, sheet: dict, *,
                              start_column: int = 1, end_column: int | None = None,
-                             stats: dict | None = None):
+                             stats: dict | None = None,
+                             progress: _RefreshProgress | None = None,
+                             progress_label: str = "读取表格"):
     props = sheet.get("grid_properties") or {}
     row_count, column_count = props.get("row_count"), props.get("column_count")
     if type(row_count) is not int or row_count < 1 or type(column_count) is not int or column_count < 1:
@@ -148,11 +202,16 @@ def _iter_sheet_value_chunks(token: str, spreadsheet_token: str, sheet: dict, *,
     width = end_column - start_column + 1
     revision = None
     has_seen_data = False
-    for start in range(1, row_count + 1, READ_CHUNK_ROWS):
+    total_blocks = (row_count + READ_CHUNK_ROWS - 1) // READ_CHUNK_ROWS
+    for block_index, start in enumerate(range(1, row_count + 1, READ_CHUNK_ROWS), 1):
         end = min(start + READ_CHUNK_ROWS - 1, row_count)
         range_name = f"{sheet_id}!{first_column_name}{start}:{end_column_name}{end}"
         encoded_range = quote(range_name, safe="")
+        if progress is not None:
+            progress.set_step(f"{progress_label} {block_index}/{total_blocks} 块")
         _pace_value_request()
+        if progress is not None:
+            progress.check_deadline()
         response = feishu._http_json(
             "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=ToString"
             "&dateTimeRenderOption=FormattedString" %
@@ -200,7 +259,9 @@ def _sheet_values_chunked(token: str, spreadsheet_token: str, sheet: dict) -> li
 
 def _iter_sheet_column_pair_chunks(token: str, spreadsheet_token: str, sheet: dict,
                                    columns: tuple[int, int] = (3, 37),
-                                   stats: dict | None = None):
+                                   stats: dict | None = None,
+                                   progress: _RefreshProgress | None = None,
+                                   progress_label: str = "出货表"):
     """Read only the two needed shipment columns (PO# C and receipt code AK)."""
     props = sheet.get("grid_properties") or {}
     row_count, column_count = props.get("row_count"), props.get("column_count")
@@ -215,14 +276,19 @@ def _iter_sheet_column_pair_chunks(token: str, spreadsheet_token: str, sheet: di
         stats["grid_columns"] = column_count
         stats["columns_read"] = len(columns)
         stats["grid_rows_scanned"] = 0
-    for start in range(1, row_count + 1, READ_CHUNK_ROWS):
+    total_blocks = (row_count + READ_CHUNK_ROWS - 1) // READ_CHUNK_ROWS
+    for block_index, start in enumerate(range(1, row_count + 1, READ_CHUNK_ROWS), 1):
         end = min(start + READ_CHUNK_ROWS - 1, row_count)
         expected_rows = end - start + 1
         column_values = []
         for column in columns:
             column_name = _column_name(column)
             range_name = f"{sheet_id}!{column_name}{start}:{column_name}{end}"
+            if progress is not None:
+                progress.set_step(f"{progress_label} {block_index}/{total_blocks} 块 · {column_name}列")
             _pace_value_request()
+            if progress is not None:
+                progress.check_deadline()
             response = feishu._http_json(
                 "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=ToString"
                 "&dateTimeRenderOption=FormattedString" %
@@ -261,7 +327,8 @@ def _iter_sheet_column_pair_chunks(token: str, spreadsheet_token: str, sheet: di
 
 def _iter_projected_rows(token: str, spreadsheet_token: str, sheet: dict,
                          columns: tuple[str, ...], date_keys: tuple[str, ...],
-                         stats: dict):
+                         stats: dict, progress: _RefreshProgress | None = None,
+                         progress_label: str = "读取表"):
     header = None
     indexes = None
     stats.update({"grid_rows": (sheet.get("grid_properties") or {}).get("row_count", 0),
@@ -269,7 +336,8 @@ def _iter_projected_rows(token: str, spreadsheet_token: str, sheet: dict,
                   "rows_read": 0, "parseable_date_rows": 0, "requests": 0,
                   "grid_rows_scanned": 0})
     for _start, _end, chunk in _iter_sheet_value_chunks(
-            token, spreadsheet_token, sheet, stats=stats):
+            token, spreadsheet_token, sheet, stats=stats, progress=progress,
+            progress_label=progress_label):
         first_chunk = indexes is None
         if first_chunk:
             header_index = adapters.find_header_row(chunk[:15])
@@ -299,14 +367,19 @@ def _rows_for_sheet(token: str, spreadsheet_token: str, sheet: dict) -> list[dic
     return rows
 
 
-def _shipment_po_map(app_id: str, app_secret: str, diagnostics: dict | None = None) -> dict[str, str]:
+def _shipment_po_map(app_id: str, app_secret: str, diagnostics: dict | None = None,
+                     progress: _RefreshProgress | None = None) -> dict[str, str]:
     """分块读取出货表 C、AK 两列，处理后只保留 PO 与入库单号映射。"""
     out: dict[str, str] = {}
+    if progress is not None:
+        progress.set_step("出货表 · 鉴权")
     token = feishu.get_tenant_token(app_id, app_secret)
     shipment_stats = {"sheets": [], "rows_read": 0, "columns_read": 2, "requests": 0}
     started_all = time.perf_counter()
-    for url in SHIPMENT_SHEETS:
+    for sheet_index, url in enumerate(SHIPMENT_SHEETS, 1):
         sheet_started = time.perf_counter()
+        if progress is not None:
+            progress.set_step(f"出货表 {sheet_index}/{len(SHIPMENT_SHEETS)} · 读取表清单")
         info = feishu.parse_feishu_url(url)
         spreadsheet = info["token"]
         sheet_id = info.get("sheet_id") or ""
@@ -319,7 +392,8 @@ def _shipment_po_map(app_id: str, app_secret: str, diagnostics: dict | None = No
         sheet_rows = 0
         sheet_stats = {"requests": 0}
         for _start, _end, chunk in _iter_sheet_column_pair_chunks(
-                token, spreadsheet, sheet, stats=sheet_stats):
+                token, spreadsheet, sheet, stats=sheet_stats, progress=progress,
+                progress_label=f"出货表 {sheet_index}/{len(SHIPMENT_SHEETS)}"):
             if not header_found:
                 header_index = next((i for i, row in enumerate(chunk[:30])
                                      if ("PO#" in adapters.cell_text(row[0])
@@ -544,11 +618,23 @@ def read_refresh_status(data_dir: Path | str) -> dict:
             _atomic_json_write(path, status)
         else:
             lock_context.__exit__(None, None, None)
+        if status.get("state") == "running":
+            try:
+                started_at = datetime.fromisoformat(status.get("started_at", ""))
+                if started_at.tzinfo is None:
+                    started_at = started_at.replace(tzinfo=TAIPEI)
+                status["elapsed_seconds"] = round(
+                    (datetime.now(TAIPEI) - started_at.astimezone(TAIPEI)).total_seconds(), 1)
+            except (TypeError, ValueError):
+                pass
     status.setdefault("ok", True)
     return status
 
 
-def _build_live_snapshot(app_id: str, app_secret: str) -> dict:
+def _build_live_snapshot(app_id: str, app_secret: str,
+                         progress: _RefreshProgress | None = None) -> dict:
+    if progress is not None:
+        progress.set_step("获取飞书表格清单")
     token = feishu.get_tenant_token(app_id, app_secret)
     order_token = _spreadsheet_from_wiki("EGDFwkW3nimA1KkT5xxcS3d1n9c", app_id, app_secret)
     log_token = _spreadsheet_from_wiki("SDh4wQwN6i1VVkkB5jZczpTZnQd", app_id, app_secret)
@@ -562,16 +648,21 @@ def _build_live_snapshot(app_id: str, app_secret: str) -> dict:
 
     diagnostics = {"tables": {}}
     read_sets = (
-        ("orders", order_token, order_sheet, ORDER_COLUMNS, ("数据日期", "系统创建时间")),
-        ("logs", log_token, log_sheet, LOG_COLUMNS, ("数据日期", "ibl_add_time")),
-        ("aftersales", order_token, aftersale_sheet, AFTERSALE_COLUMNS, ("售后日期",)),
+        ("orders", "订单", order_token, order_sheet, ORDER_COLUMNS, ("数据日期", "系统创建时间")),
+        ("logs", "日志", log_token, log_sheet, LOG_COLUMNS, ("数据日期", "ibl_add_time")),
+        ("aftersales", "售后订单", order_token, aftersale_sheet, AFTERSALE_COLUMNS, ("售后日期",)),
     )
     source_rows = {}
-    for name, spreadsheet, sheet, columns, date_keys in read_sets:
+    for name, label, spreadsheet, sheet, columns, date_keys in read_sets:
+        if progress is not None:
+            row_count = (sheet.get("grid_properties") or {}).get("row_count", 0)
+            total_blocks = (row_count + READ_CHUNK_ROWS - 1) // READ_CHUNK_ROWS
+            progress.set_step(f"{label} 0/{total_blocks} 块")
         started = time.perf_counter()
         stats = {}
         source_rows[name] = list(_iter_projected_rows(
-            token, spreadsheet, sheet, columns, date_keys, stats))
+            token, spreadsheet, sheet, columns, date_keys, stats,
+            progress=progress, progress_label=label))
         stats["elapsed_seconds"] = round(time.perf_counter() - started, 3)
         diagnostics["tables"][name] = stats
 
@@ -580,30 +671,43 @@ def _build_live_snapshot(app_id: str, app_secret: str) -> dict:
     diagnostics["order_log_ref_intersection_count"] = len(order_numbers & ref_numbers)
 
     shipment_diagnostics = {}
-    po_by_receipt = _shipment_po_map(app_id, app_secret, shipment_diagnostics)
+    po_by_receipt = _shipment_po_map(app_id, app_secret, shipment_diagnostics,
+                                     progress=progress)
     diagnostics["shipment"] = shipment_diagnostics
 
+    if progress is not None:
+        progress.set_step("计算批次归属")
     default_view = build_dashboard(source_rows["orders"], source_rows["logs"],
                                    source_rows["aftersales"], po_by_receipt)
+    if progress is not None:
+        progress.check_deadline()
     estimated_view = build_dashboard(source_rows["orders"], source_rows["logs"],
                                      source_rows["aftersales"], po_by_receipt, estimate=True)
+    if progress is not None:
+        progress.check_deadline()
     generated_at = datetime.now(TAIPEI).isoformat(timespec="seconds")
     return {"generated_at": generated_at, "diagnostics": diagnostics,
             "views": {"default": default_view, "estimate": estimated_view}}
 
 
 def _refresh_worker(data_dir: Path, app_id: str, app_secret: str,
-                    job_id: str, lock_context) -> None:
+                    progress: _RefreshProgress, lock_context) -> None:
     try:
-        result = _build_live_snapshot(app_id, app_secret)
+        with feishu.track_http_requests(progress.before_http_request):
+            result = _build_live_snapshot(app_id, app_secret, progress=progress)
+        progress.check_deadline()
         _atomic_json_write(_live_result_file(data_dir), result)
         status = {"ok": True, "state": "succeeded", "message": "更新完成。",
-                  "job_id": job_id, "generated_at": result["generated_at"],
+                  **progress.final_fields(), "generated_at": result["generated_at"],
                   "diagnostics": result["diagnostics"]}
         _atomic_json_write(_status_file(data_dir), status)
     except Exception as exc:
+        error = str(exc).strip() or type(exc).__name__
+        if progress.deadline_reached() and not isinstance(exc, TimeoutError):
+            error = f"后台读取超过 {REFRESH_TIMEOUT_SECONDS // 60} 分钟，已中止。原始错误：{error}"
         status = {"ok": True, "state": "failed", "message": "读取失败。",
-                  "error": str(exc).strip() or type(exc).__name__, "job_id": job_id}
+                  "error": error,
+                  **progress.final_fields()}
         _atomic_json_write(_status_file(data_dir), status)
     finally:
         lock_context.__exit__(None, None, None)
@@ -622,11 +726,13 @@ def start_refresh(data_dir: Path | str, app_id: str, app_secret: str) -> dict:
                 status = {"ok": True, "state": "running", "message": "已有后台任务正在读取。"}
             return status
         job_id = uuid.uuid4().hex
+        started_at = datetime.now(TAIPEI).isoformat(timespec="seconds")
+        progress = _RefreshProgress(root, job_id, started_at)
         status = {"ok": True, "state": "running", "message": "读取中。",
-                  "job_id": job_id, "started_at": datetime.now(TAIPEI).isoformat(timespec="seconds")}
+                  **progress.final_fields()}
         _atomic_json_write(_status_file(root), status)
         thread = threading.Thread(target=_refresh_worker,
-                                  args=(root, app_id, app_secret, job_id, lock_context),
+                                  args=(root, app_id, app_secret, progress, lock_context),
                                   name="batch-aftersale-refresh", daemon=True)
         try:
             thread.start()
