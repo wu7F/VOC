@@ -73,7 +73,7 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertNotIn("address", serialized.lower())
 
     def test_sheet_values_are_read_in_bounded_ordered_chunks(self):
-        rows = [[f"row-{i}", str(i)] for i in range(1, 521)]
+        rows = [[f"row-{i}", str(i)] for i in range(1, 4121)]
         calls = []
 
         def fake_get(url, *, headers):
@@ -92,9 +92,64 @@ class BatchAftersaleTests(unittest.TestCase):
                     "grid_properties": {"row_count": len(rows), "column_count": 2},
                 })
 
-        self.assertEqual(calls, [(1, 250), (251, 500), (501, 520)])
+        self.assertEqual(batch_aftersale.READ_CHUNK_ROWS, 2000)
+        self.assertEqual(calls, [(1, 2000), (2001, 4000), (4001, 4120)])
         self.assertEqual(len(actual), len(rows))
         self.assertEqual(actual, rows)
+
+    def test_sheet_values_stop_after_an_empty_block_on_a_large_grid(self):
+        calls = []
+
+        def fake_get(url, *, headers):
+            range_name = unquote(urlparse(url).path.split("/values/")[1])
+            match = re.fullmatch(r"Synthetic!A(\d+):B(\d+)", range_name)
+            start, end = map(int, match.groups())
+            calls.append((start, end))
+            if start == 1:
+                values = [["header", "value"], ["row-2", "2"], ["row-3", "3"], ["row-4", "4"]]
+            elif start == 5:
+                values = [["row-5", "5"], ["row-6", "6"]]
+            else:
+                values = []
+            return {"data": {"revision": 12, "valueRange": {"values": values}}}
+
+        with (patch.object(batch_aftersale, "READ_CHUNK_ROWS", 4),
+              patch.object(feishu, "_http_json", side_effect=fake_get)):
+            actual = batch_aftersale._sheet_values_chunked(
+                "token", "spreadsheet", {
+                    "sheet_id": "Synthetic",
+                    "grid_properties": {"row_count": 100000, "column_count": 2},
+                })
+
+        self.assertEqual(calls, [(1, 4), (5, 8), (9, 12)])
+        self.assertEqual(len(actual), 8)
+        self.assertEqual(actual[0], ["header", "value"])
+        self.assertEqual(actual[5], ["row-6", "6"])
+        self.assertEqual(actual[7], ["", ""])
+
+    def test_sheet_values_preserve_internal_blank_rows_before_stopping(self):
+        calls = []
+
+        def fake_get(url, *, headers):
+            range_name = unquote(urlparse(url).path.split("/values/")[1])
+            start = int(re.search(r"!A(\d+):", range_name).group(1))
+            calls.append(start)
+            values = [["header", "value"], ["row-2", "2"], [], ["row-4", "4"]] if start == 1 else []
+            return {"data": {"revision": 12, "valueRange": {"values": values}}}
+
+        with (patch.object(batch_aftersale, "READ_CHUNK_ROWS", 4),
+              patch.object(feishu, "_http_json", side_effect=fake_get)):
+            actual = batch_aftersale._sheet_values_chunked(
+                "token", "spreadsheet", {
+                    "sheet_id": "Synthetic",
+                    "grid_properties": {"row_count": 10000, "column_count": 2},
+                })
+
+        self.assertEqual(calls, [1, 5])
+        self.assertEqual(len(actual), 4)
+        self.assertEqual(actual[1], ["row-2", "2"])
+        self.assertEqual(actual[2], ["", ""])
+        self.assertEqual(actual[3], ["row-4", "4"])
 
     def test_sheet_values_restore_omitted_trailing_blank_rows_per_chunk(self):
         calls = []

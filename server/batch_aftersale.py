@@ -27,9 +27,10 @@ SHIPMENT_SHEETS = (
 )
 SPECIAL_POS = {"ZJ2026-4-1", "ZN2026-7-6"}
 # Keep each Sheets v2 values response comfortably below Feishu's 10 MiB limit.
-# The largest source has 30 columns; 250 rows leaves substantial headroom while
-# avoiding hundreds of tiny requests for the full historical snapshot.
-READ_CHUNK_ROWS = 250
+# The largest source has 30 columns; a 2,000-row chunk was sized from the
+# exported snapshot's observed bytes per row and reduces historical reads to
+# about 40 requests. An all-empty chunk after populated rows ends the scan.
+READ_CHUNK_ROWS = 2000
 _LIVE_CACHE_LOCK = threading.Lock()
 _LIVE_CACHE = {"loaded_at": 0.0, "value": None}
 
@@ -115,6 +116,9 @@ def _sheet_values_chunked(token: str, spreadsheet_token: str, sheet: dict) -> li
     end_column = _column_name(column_count)
     result: list[list] = []
     revision = None
+    has_seen_data = False
+    stopped_on_empty_chunk = False
+    rows_read = 0
     for start in range(1, row_count + 1, READ_CHUNK_ROWS):
         end = min(start + READ_CHUNK_ROWS - 1, row_count)
         range_name = f"{sheet_id}!A{start}:{end_column}{end}"
@@ -138,16 +142,26 @@ def _sheet_values_chunked(token: str, spreadsheet_token: str, sheet: dict) -> li
         expected_rows = end - start + 1
         if not isinstance(values, list) or len(values) > expected_rows:
             raise feishu.FeishuError(f"批次售后工作表分块读取范围不匹配：{range_name}")
+        chunk_rows = []
         for row in values:
             if not isinstance(row, list) or len(row) > column_count:
                 raise feishu.FeishuError(f"批次售后工作表分块行格式不匹配：{range_name}")
-            result.append(list(row) + [""] * (column_count - len(row)))
+            chunk_rows.append(list(row) + [""] * (column_count - len(row)))
         # Sheets omits trailing empty rows from values; restore their positions
         # so subsequent chunks remain aligned and no row range is skipped.
-        result.extend([[""] * column_count for _ in range(expected_rows - len(values))])
-    if len(result) != row_count:
+        chunk_rows.extend([[""] * column_count for _ in range(expected_rows - len(values))])
+        if has_seen_data and not any(any(_text(cell) for cell in row) for row in chunk_rows):
+            stopped_on_empty_chunk = True
+            break
+        result.extend(chunk_rows)
+        rows_read += expected_rows
+        if len(result) != rows_read:
+            raise feishu.FeishuError("批次售后工作表分块拼接行数不一致。")
+        if any(any(_text(cell) for cell in row) for row in chunk_rows):
+            has_seen_data = True
+    if len(result) != rows_read or (not stopped_on_empty_chunk and rows_read != row_count):
         raise feishu.FeishuError(
-            f"批次售后工作表读取行数不一致：预期 {row_count}，实际 {len(result)}")
+            f"批次售后工作表读取行数不一致：预期 {rows_read}，实际 {len(result)}")
     return result
 
 
