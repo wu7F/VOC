@@ -230,7 +230,7 @@ def build_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict]
             "pending_count": batch["pending_count"],
             "pending_estimate": batch["estimate_count"] if estimate else 0,
             "rate": numerator / denominator if denominator else None,
-            "warehouse": next(("仓库 " + x for x in batch["warehouses"] if x), "未注明"),
+            "warehouse": next((x for x in batch["warehouses"] if x), "未注明"),
             "monthly": [{"month": m, "count": n} for m, n in sorted(batch["months"].items())],
             "pending_monthly": [{"month": m, "count": n} for m, n in sorted(batch["pending_months"].items())],
         })

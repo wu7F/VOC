@@ -7,6 +7,11 @@
   const rate = v => v == null ? '—' : `${(v * 100).toFixed(2)}%`;
   const filterMonth = () => $('#month').value;
   function monthFiltered(b) { return filterMonth() === 'all' || b.monthly.some(m => m.month === filterMonth() && m.count > 0) || b.pending_monthly.some(m => m.month === filterMonth() && m.count > 0); }
+  function poCell(b) {
+    if (b.po_status === '未对应') return '<span class="badge unmatched">未对应</span>';
+    const flag = b.po_status === '待确认' ? '<span class="badge confirm">待确认</span>' : '';
+    return `${flag} ${esc(b.po)}`;
+  }
   function filtered() {
     const q = $('#search').value.trim().toLowerCase(), warehouse = $('#warehouse').value;
     return data.batches.filter(b => monthFiltered(b) && (warehouse === 'all' || b.warehouse === warehouse) &&
@@ -19,13 +24,15 @@
     $('#rowCount').textContent = `${rows.length.toLocaleString()} 个批次`;
     $('#pageLabel').textContent = `${page + 1} / ${pages}`;
     $('#prev').disabled = page === 0; $('#next').disabled = page + 1 >= pages;
-    $('#rows').innerHTML = visible.length ? visible.map(b => `<tr data-code="${esc(b.receiving_code)}"><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.po)} ${b.po_status === '待确认' ? '<span class="badge confirm">待确认</span>' : b.po_status === '未对应' ? '<span class="badge unmatched">未对应</span>' : ''}</td><td>${esc(b.warehouse)}</td><td>${num(b.shipped_qty)}</td><td>${num(b.attributed)}</td><td>${b.pending_count ? `${num(b.pending_count)} 条候选${b.pending_estimate ? ` · <span class="badge estimate">${num(b.pending_estimate)} 估算</span>` : ''}` : '—'}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`).join('') : '<tr><td class="empty" colspan="7">没有符合筛选条件的批次</td></tr>';
+    $('#rows').innerHTML = visible.length ? visible.map(b => `<tr data-code="${esc(b.receiving_code)}"><td class="code">${esc(b.receiving_code)}</td><td>${poCell(b)}</td><td>${esc(b.warehouse)}</td><td>${num(b.shipped_qty)}</td><td>${num(b.attributed)}</td><td>${b.pending_count ? `${num(b.pending_count)} 条候选${b.pending_estimate ? ` · <span class="badge estimate">${num(b.pending_estimate)} 估算</span>` : ''}` : '—'}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`).join('') : '<tr><td class="empty" colspan="7">没有符合筛选条件的批次</td></tr>';
     document.querySelectorAll('#rows tr[data-code]').forEach(tr => tr.onclick = () => openBatch(tr.dataset.code));
   }
   function openBatch(code) {
     const b = data.batches.find(x => x.receiving_code === code); if (!b) return;
     selected = code; $('#dCode').textContent = code;
-    $('#dPo').innerHTML = `PO# ${esc(b.po)} · ${b.po_status === '待确认' ? '<span class="badge confirm">待确认</span>' : b.po_status === '未对应' ? '<span class="badge unmatched">未对应</span>' : '<span class="badge">已对应</span>'}`;
+    $('#dPo').innerHTML = b.po_status === '未对应'
+      ? `PO# <span class="badge unmatched">未对应</span>`
+      : `PO# ${esc(b.po)} · ${b.po_status === '待确认' ? '<span class="badge confirm">待确认</span>' : '<span class="badge">已对应</span>'}`;
     $('#dStats').innerHTML = `<div class="dmini"><small>已出库数</small><b>${num(b.shipped_qty)}</b></div><div class="dmini"><small>归属售后</small><b>${num(b.attributed)}</b></div><div class="dmini"><small>售后率</small><b>${rate(b.rate)}</b></div>`;
     const monthly = b.monthly.slice().sort((a,c) => a.month.localeCompare(c.month));
     const max = Math.max(1, ...monthly.map(m => m.count));
@@ -64,5 +71,7 @@
   $('#prev').onclick = () => { page = Math.max(0, page - 1); render(); };
   $('#next').onclick = () => { page += 1; render(); };
   $('#refresh').onclick = () => load(true); $('#close').onclick = close; $('#drawerback').onclick = close;
+  const initialSearch = new URLSearchParams(location.search).get('search');
+  if (initialSearch) $('#search').value = initialSearch;
   load();
 })();

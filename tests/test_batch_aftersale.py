@@ -59,6 +59,9 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual(result["summary"]["uniquely_attributed"], 451)
         self.assertEqual(result["summary"]["pending_allocation"], 5)
         self.assertEqual(result["summary"]["unassignable"], 69)
+        review = [b for b in result["batches"] if b["po"] in ("ZJ2026-4-1", "ZN2026-7-6")]
+        self.assertEqual(len(review), 3)
+        self.assertTrue(all(b["po_status"] == "待确认" for b in review))
         serialized = repr(result)
         self.assertNotIn("user_name", serialized)
         self.assertNotIn("user_id", serialized)
