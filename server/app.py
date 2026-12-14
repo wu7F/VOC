@@ -461,7 +461,8 @@ def api_batch_aftersale(estimate: int = 0, refresh: int = 0):
                                          refresh=bool(refresh))
     except Exception as exc:
         # Keep source rows and credentials out of the client response.
-        return JSONResponse({"ok": False, "error": str(exc)[:240]}, status_code=502)
+        message = str(exc).strip() or type(exc).__name__
+        return JSONResponse({"ok": False, "error": message})
 
 
 @app.get("/feishu-guide.html")

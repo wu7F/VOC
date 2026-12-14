@@ -1,5 +1,10 @@
 import unittest
+import json
+import re
+from urllib.parse import unquote, urlparse
+from unittest.mock import patch
 
+from server import batch_aftersale, feishu
 from server.batch_aftersale import build_dashboard, load_snapshot
 
 
@@ -66,6 +71,86 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertNotIn("user_name", serialized)
         self.assertNotIn("user_id", serialized)
         self.assertNotIn("address", serialized.lower())
+
+    def test_sheet_values_are_read_in_bounded_ordered_chunks(self):
+        rows = [[f"row-{i}", str(i)] for i in range(1, 521)]
+        calls = []
+
+        def fake_get(url, *, headers):
+            encoded = urlparse(url).path.split("/values/")[1]
+            range_name = unquote(encoded)
+            match = re.fullmatch(r"Synthetic!A(\d+):B(\d+)", range_name)
+            self.assertIsNotNone(match, range_name)
+            start, end = map(int, match.groups())
+            calls.append((start, end))
+            return {"data": {"revision": 7, "valueRange": {"values": rows[start - 1:end]}}}
+
+        with patch.object(feishu, "_http_json", side_effect=fake_get):
+            actual = batch_aftersale._sheet_values_chunked(
+                "token", "spreadsheet", {
+                    "sheet_id": "Synthetic",
+                    "grid_properties": {"row_count": len(rows), "column_count": 2},
+                })
+
+        self.assertEqual(calls, [(1, 250), (251, 500), (501, 520)])
+        self.assertEqual(len(actual), len(rows))
+        self.assertEqual(actual, rows)
+
+    def test_sheet_values_restore_omitted_trailing_blank_rows_per_chunk(self):
+        calls = []
+
+        def fake_get(url, *, headers):
+            range_name = unquote(urlparse(url).path.split("/values/")[1])
+            match = re.fullmatch(r"Synthetic!A(\d+):B(\d+)", range_name)
+            start, end = map(int, match.groups())
+            calls.append((start, end))
+            # Feishu omits the trailing blank cells/rows within each requested range.
+            values = [[f"row-{i}", str(i)] for i in range(start, min(end, start + 2) + 1)]
+            return {"data": {"revision": 7, "valueRange": {"values": values}}}
+
+        with (patch.object(batch_aftersale, "READ_CHUNK_ROWS", 4),
+              patch.object(feishu, "_http_json", side_effect=fake_get)):
+            actual = batch_aftersale._sheet_values_chunked(
+                "token", "spreadsheet", {
+                    "sheet_id": "Synthetic",
+                    "grid_properties": {"row_count": 8, "column_count": 2},
+                })
+
+        self.assertEqual(calls, [(1, 4), (5, 8)])
+        self.assertEqual(len(actual), 8)
+        self.assertEqual(actual[0], ["row-1", "1"])
+        self.assertEqual(actual[2], ["row-3", "3"])
+        self.assertEqual(actual[3], ["", ""])
+        self.assertEqual(actual[4], ["row-5", "5"])
+        self.assertEqual(actual[7], ["", ""])
+
+    def test_sheet_values_reject_a_mixed_revision_snapshot(self):
+        revisions = iter((10, 11))
+
+        def fake_get(url, *, headers):
+            return {"data": {"revision": next(revisions), "valueRange": {"values": []}}}
+
+        with (patch.object(batch_aftersale, "READ_CHUNK_ROWS", 2),
+              patch.object(feishu, "_http_json", side_effect=fake_get)):
+            with self.assertRaisesRegex(feishu.FeishuError, "发生变化"):
+                batch_aftersale._sheet_values_chunked(
+                    "token", "spreadsheet", {
+                        "sheet_id": "Synthetic",
+                        "grid_properties": {"row_count": 3, "column_count": 2},
+                    })
+
+    def test_live_endpoint_returns_original_error_as_json_200(self):
+        from server import app as app_module
+
+        with (patch.object(app_module, "_feishu_creds", return_value=("app", "secret", "env")),
+              patch.object(batch_aftersale, "load_live", side_effect=feishu.FeishuError(
+                  "飞书接口返回错误（code=90221）：data exceeded 10485760 bytes"))):
+            response = app_module.api_batch_aftersale()
+
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(response.body)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"], "飞书接口返回错误（code=90221）：data exceeded 10485760 bytes")
 
 
 if __name__ == "__main__":

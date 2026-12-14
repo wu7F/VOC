@@ -10,6 +10,7 @@ import time
 from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from . import feishu
@@ -25,6 +26,10 @@ SHIPMENT_SHEETS = (
     "https://oms7tcl6bo.feishu.cn/sheets/IyRFsgYxShYBHEtwatocEvLGnad?sheet=YNNCUI",
 )
 SPECIAL_POS = {"ZJ2026-4-1", "ZN2026-7-6"}
+# Keep each Sheets v2 values response comfortably below Feishu's 10 MiB limit.
+# The largest source has 30 columns; 250 rows leaves substantial headroom while
+# avoiding hundreds of tiny requests for the full historical snapshot.
+READ_CHUNK_ROWS = 250
 _LIVE_CACHE_LOCK = threading.Lock()
 _LIVE_CACHE = {"loaded_at": 0.0, "value": None}
 
@@ -71,18 +76,83 @@ def _read_target_sheets(app_id: str, app_secret: str) -> tuple[list[dict], list[
     order_token = _spreadsheet_from_wiki("EGDFwkW3nimA1KkT5xxcS3d1n9c", app_id, app_secret)
     log_token = _spreadsheet_from_wiki("SDh4wQwN6i1VVkkB5jZczpTZnQd", app_id, app_secret)
     token = feishu.get_tenant_token(app_id, app_secret)
-    sheets = feishu._sheets_of(token, order_token)
-    aftersale = next((s for s in sheets if s.get("title") == AFTERSALE_SHEET_TITLE), None)
+    order_sheets = feishu._sheets_of(token, order_token)
+    log_sheets = feishu._sheets_of(token, log_token)
+    order_sheet = _find_sheet(order_sheets, "SgTdu")
+    log_sheet = _find_sheet(log_sheets, LOG_SHEET_ID)
+    aftersale = next((s for s in order_sheets if s.get("title") == AFTERSALE_SHEET_TITLE), None)
     if not aftersale:
         raise feishu.FeishuError("订单电子表格中找不到“售后订单”工作表。")
-    return (_rows_for_sheet_with_token(order_token, "SgTdu", app_id, app_secret),
-            _rows_for_sheet_with_token(log_token, LOG_SHEET_ID, app_id, app_secret),
-            _rows_for_sheet_with_token(order_token, aftersale.get("sheet_id", ""), app_id, app_secret))
+    return (_rows_for_sheet(token, order_token, order_sheet),
+            _rows_for_sheet(token, log_token, log_sheet),
+            _rows_for_sheet(token, order_token, aftersale))
 
 
-def _rows_for_sheet_with_token(token: str, sheet_id: str, app_id: str, app_secret: str) -> list[dict]:
-    tk = feishu.get_tenant_token(app_id, app_secret)
-    values = feishu._sheet_values(tk, token, sheet_id)
+def _find_sheet(sheets: list[dict], sheet_id: str) -> dict:
+    matches = [sheet for sheet in sheets if sheet.get("sheet_id") == sheet_id]
+    if len(matches) != 1 or matches[0].get("resource_type", "sheet") != "sheet":
+        raise feishu.FeishuError("指定的批次售后工作表不存在或不是电子表格。")
+    return matches[0]
+
+
+def _column_name(index: int) -> str:
+    """Convert a one-based column index to Sheets A1 notation."""
+    if index < 1:
+        raise ValueError("column index must be positive")
+    result = ""
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        result = chr(65 + remainder) + result
+    return result
+
+
+def _sheet_values_chunked(token: str, spreadsheet_token: str, sheet: dict) -> list[list]:
+    props = sheet.get("grid_properties") or {}
+    row_count, column_count = props.get("row_count"), props.get("column_count")
+    if type(row_count) is not int or row_count < 1 or type(column_count) is not int or column_count < 1:
+        raise feishu.FeishuError("批次售后工作表网格信息不完整。")
+    sheet_id = sheet.get("sheet_id") or ""
+    end_column = _column_name(column_count)
+    result: list[list] = []
+    revision = None
+    for start in range(1, row_count + 1, READ_CHUNK_ROWS):
+        end = min(start + READ_CHUNK_ROWS - 1, row_count)
+        range_name = f"{sheet_id}!A{start}:{end_column}{end}"
+        encoded_range = quote(range_name, safe="")
+        response = feishu._http_json(
+            "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=ToString"
+            "&dateTimeRenderOption=FormattedString" %
+            (feishu._OPEN, spreadsheet_token, encoded_range),
+            headers={"Authorization": "Bearer " + token})
+        data = response.get("data") or {}
+        value_range = data.get("valueRange")
+        if not isinstance(value_range, dict) or not isinstance(value_range.get("values", []), list):
+            raise feishu.FeishuError(f"批次售后工作表读取响应不完整：{range_name}")
+        current_revision = data.get("revision", value_range.get("revision"))
+        if current_revision is None:
+            raise feishu.FeishuError(f"批次售后工作表读取缺少版本号：{range_name}")
+        if revision is not None and current_revision != revision:
+            raise feishu.FeishuError("读取过程中批次售后工作表发生变化，请重试。")
+        revision = current_revision
+        values = value_range.get("values", [])
+        expected_rows = end - start + 1
+        if not isinstance(values, list) or len(values) > expected_rows:
+            raise feishu.FeishuError(f"批次售后工作表分块读取范围不匹配：{range_name}")
+        for row in values:
+            if not isinstance(row, list) or len(row) > column_count:
+                raise feishu.FeishuError(f"批次售后工作表分块行格式不匹配：{range_name}")
+            result.append(list(row) + [""] * (column_count - len(row)))
+        # Sheets omits trailing empty rows from values; restore their positions
+        # so subsequent chunks remain aligned and no row range is skipped.
+        result.extend([[""] * column_count for _ in range(expected_rows - len(values))])
+    if len(result) != row_count:
+        raise feishu.FeishuError(
+            f"批次售后工作表读取行数不一致：预期 {row_count}，实际 {len(result)}")
+    return result
+
+
+def _rows_for_sheet(token: str, spreadsheet_token: str, sheet: dict) -> list[dict]:
+    values = _sheet_values_chunked(token, spreadsheet_token, sheet)
     _headers, rows = feishu._rows_from_values(values)
     return rows
 

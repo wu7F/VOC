@@ -47,7 +47,16 @@
     $('#sourceStatus').textContent = '正在读取只读数据…';
     try {
       const res = await fetch(`/api/batch-aftersale?estimate=${$('#estimate').checked ? 1 : 0}&refresh=${forceRefresh ? 1 : 0}`, {cache:'no-store'});
-      const body = await res.json(); if (!res.ok || !body.ok) throw new Error(body.error || `读取失败 (${res.status})`);
+      const contentType = res.headers.get('content-type') || '';
+      const responseText = await res.text();
+      if (!/\bapplication\/(?:[\w.+-]*\+)?json\b/i.test(contentType)) {
+        const excerpt = responseText.trim().replace(/\s+/g, ' ').slice(0, 240);
+        throw new Error(`接口返回非 JSON（HTTP ${res.status}，${contentType || '无 Content-Type'}）：${excerpt || '响应正文为空'}`);
+      }
+      let body;
+      try { body = JSON.parse(responseText); }
+      catch (_) { throw new Error(`接口 JSON 解析失败（HTTP ${res.status}）：${responseText.trim().slice(0, 240)}`); }
+      if (!res.ok || !body.ok) throw new Error(body.error || body.detail || `读取失败 (${res.status})`);
       data = body; $('#alert').style.display = 'none';
       $('#sourceStatus').textContent = `${body.source || '飞书只读'} · Asia/Taipei`;
       $('#kBatches').textContent = num(body.summary.batches);
