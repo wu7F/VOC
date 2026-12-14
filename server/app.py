@@ -36,6 +36,7 @@ from . import eccang_sales, feishu_sales, sales_schedule
 from . import shop_filter
 from . import bitable_board, wayfair_board, independent_board
 from . import aftersale_translation
+from . import batch_aftersale
 from .aftersale_rates import report_rate, combine_rates
 from .aftersale_teams import combine_team_reports
 from . import feishu_sources as fsources
@@ -424,6 +425,43 @@ def board_js():
         raise HTTPException(404, "看板脚本不存在")
     return FileResponse(p, media_type="application/javascript",
                         headers={"Cache-Control": _nocache()})
+
+
+@app.get("/batch-aftersale")
+def batch_aftersale_page():
+    p = WEB / "batch-aftersale.html"
+    if not p.exists():
+        raise HTTPException(404, "批次售后率页面不存在")
+    return FileResponse(p, media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": _nocache()})
+
+
+@app.get("/batch-aftersale.js")
+def batch_aftersale_js():
+    p = WEB / "batch-aftersale.js"
+    if not p.exists():
+        raise HTTPException(404, "批次售后率脚本不存在")
+    return FileResponse(p, media_type="application/javascript",
+                        headers={"Cache-Control": _nocache()})
+
+
+@app.get("/api/batch-aftersale")
+def api_batch_aftersale(estimate: int = 0, refresh: int = 0):
+    """只读批次售后率。快照目录仅用于本地 QA，生产默认读飞书。"""
+    snapshot_dir = os.environ.get("VOC_BATCH_AFTERSALE_SNAPSHOT_DIR", "").strip()
+    try:
+        if snapshot_dir:
+            result = batch_aftersale.load_snapshot(Path(snapshot_dir), estimate=bool(estimate))
+            result["source"] = "本地快照回放"
+            return result
+        app_id, app_secret, _source = _feishu_creds()
+        if not app_id or not app_secret:
+            return JSONResponse({"ok": False, "error": "未配置飞书只读凭证。请配置 VOC_FEISHU_APP_ID / VOC_FEISHU_APP_SECRET 后刷新。"})
+        return batch_aftersale.load_live(app_id, app_secret, estimate=bool(estimate),
+                                         refresh=bool(refresh))
+    except Exception as exc:
+        # Keep source rows and credentials out of the client response.
+        return JSONResponse({"ok": False, "error": str(exc)[:240]}, status_code=502)
 
 
 @app.get("/feishu-guide.html")

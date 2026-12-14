@@ -540,12 +540,14 @@ const NAV_ICONS = {
   amazon: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
   wayfair: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
   site: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/>',
+  batch: '<path d="m3 7 9-4 9 4-9 4-9-4Z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/>',
 };
 const NAV_ITEMS = [
   { id: 'prod', label: '产品VOC', short: '产品VOC', ic: 'prod' },
   { id: 'amazon', label: 'Amazon 概览', short: 'Amazon', ic: 'amazon' },
   { id: 'wayfair', label: 'Wayfair 概览', short: 'Wayfair', ic: 'wayfair' },
   { id: 'site', label: '独立站概览', short: '独立站', ic: 'site' },
+  { id: 'batch-aftersale', label: '批次售后率', short: '批次售后', ic: 'batch' },
 ];
 
 /* Amazon 二级导航：Team 1/2/3 归属 Amazon 主入口 */
@@ -631,6 +633,7 @@ function renderPlatformTabs() {
 
 /* 主入口 → 平台/看板视图的映射（复用既有 applyPlatform / showView 入口） */
 function selectNav(id) {
+  if (id === 'batch-aftersale') { window.location.href = '/batch-aftersale'; return; }
   if (id === 'prod') {
     const p = state.platforms.find(x => x.kind !== 'aftersale') || state.platforms[0];
     if (p) applyPlatform(p.id);

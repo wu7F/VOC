@@ -1,0 +1,68 @@
+(() => {
+  const $ = s => document.querySelector(s);
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let data = null, highOnly = false, selected = null, page = 0;
+  const pageSize = 100;
+  const num = v => Number(v || 0).toLocaleString('zh-CN', {maximumFractionDigits: 2});
+  const rate = v => v == null ? '—' : `${(v * 100).toFixed(2)}%`;
+  const filterMonth = () => $('#month').value;
+  function monthFiltered(b) { return filterMonth() === 'all' || b.monthly.some(m => m.month === filterMonth() && m.count > 0) || b.pending_monthly.some(m => m.month === filterMonth() && m.count > 0); }
+  function filtered() {
+    const q = $('#search').value.trim().toLowerCase(), warehouse = $('#warehouse').value;
+    return data.batches.filter(b => monthFiltered(b) && (warehouse === 'all' || b.warehouse === warehouse) &&
+      (!q || `${b.receiving_code} ${b.po}`.toLowerCase().includes(q)) && (!highOnly || (b.rate ?? 0) > .05));
+  }
+  function render() {
+    const rows = filtered();
+    const pages = Math.max(1, Math.ceil(rows.length / pageSize)); page = Math.min(page, pages - 1);
+    const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
+    $('#rowCount').textContent = `${rows.length.toLocaleString()} 个批次`;
+    $('#pageLabel').textContent = `${page + 1} / ${pages}`;
+    $('#prev').disabled = page === 0; $('#next').disabled = page + 1 >= pages;
+    $('#rows').innerHTML = visible.length ? visible.map(b => `<tr data-code="${esc(b.receiving_code)}"><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.po)} ${b.po_status === '待确认' ? '<span class="badge confirm">待确认</span>' : b.po_status === '未对应' ? '<span class="badge unmatched">未对应</span>' : ''}</td><td>${esc(b.warehouse)}</td><td>${num(b.shipped_qty)}</td><td>${num(b.attributed)}</td><td>${b.pending_count ? `${num(b.pending_count)} 条候选${b.pending_estimate ? ` · <span class="badge estimate">${num(b.pending_estimate)} 估算</span>` : ''}` : '—'}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`).join('') : '<tr><td class="empty" colspan="7">没有符合筛选条件的批次</td></tr>';
+    document.querySelectorAll('#rows tr[data-code]').forEach(tr => tr.onclick = () => openBatch(tr.dataset.code));
+  }
+  function openBatch(code) {
+    const b = data.batches.find(x => x.receiving_code === code); if (!b) return;
+    selected = code; $('#dCode').textContent = code;
+    $('#dPo').innerHTML = `PO# ${esc(b.po)} · ${b.po_status === '待确认' ? '<span class="badge confirm">待确认</span>' : b.po_status === '未对应' ? '<span class="badge unmatched">未对应</span>' : '<span class="badge">已对应</span>'}`;
+    $('#dStats').innerHTML = `<div class="dmini"><small>已出库数</small><b>${num(b.shipped_qty)}</b></div><div class="dmini"><small>归属售后</small><b>${num(b.attributed)}</b></div><div class="dmini"><small>售后率</small><b>${rate(b.rate)}</b></div>`;
+    const monthly = b.monthly.slice().sort((a,c) => a.month.localeCompare(c.month));
+    const max = Math.max(1, ...monthly.map(m => m.count));
+    $('#monthly').innerHTML = monthly.length ? monthly.map(m => `<div class="monthcol"><div class="bar" style="height:${Math.max(4, m.count / max * 82)}px"></div>${esc(m.month.slice(5))}月<br>${num(m.count)}</div>`).join('') : '<div class="status">当前口径下暂无已归属售后</div>';
+    const events = data.events.filter(e => e.receiving_codes.includes(code));
+    $('#events').innerHTML = events.length ? events.map(e => `<div class="event"><span>${esc(e.date)} · ${e.status === '待分摊' ? '<span class="badge estimate">待分摊</span>' : '已归属'}</span><span>${esc(e.sku || 'SKU 未提供')}</span></div>`).join('') : '<div class="status">暂无关联售后记录</div>';
+    $('#drawer').classList.add('open'); $('#drawerback').classList.add('open');
+  }
+  function close() { $('#drawer').classList.remove('open'); $('#drawerback').classList.remove('open'); selected = null; }
+  function setError(message) { $('#alert').textContent = message; $('#alert').style.display = 'block'; $('#sourceStatus').textContent = '读取失败'; $('#rows').innerHTML = `<tr><td class="empty" colspan="7">${esc(message)}</td></tr>`; }
+  async function load(forceRefresh = false) {
+    $('#sourceStatus').textContent = '正在读取只读数据…';
+    try {
+      const res = await fetch(`/api/batch-aftersale?estimate=${$('#estimate').checked ? 1 : 0}&refresh=${forceRefresh ? 1 : 0}`, {cache:'no-store'});
+      const body = await res.json(); if (!res.ok || !body.ok) throw new Error(body.error || `读取失败 (${res.status})`);
+      data = body; $('#alert').style.display = 'none';
+      $('#sourceStatus').textContent = `${body.source || '飞书只读'} · Asia/Taipei`;
+      $('#kBatches').textContent = num(body.summary.batches);
+      $('#kAssigned').textContent = num(body.summary.uniquely_attributed);
+      $('#kPending').textContent = num(body.summary.pending_allocation);
+      $('#kUnassigned').textContent = num(body.summary.unassignable);
+      $('#pendingHint').textContent = body.summary.estimate ? `已平均分摊估算 ${num(body.summary.estimated_fraction_total)} 条` : '不计入默认售后率';
+      const month = $('#month'), oldMonth = month.value;
+      month.innerHTML = '<option value="all">全部月份</option>' + body.months.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+      if ([...month.options].some(o => o.value === oldMonth)) month.value = oldMonth;
+      const wh = $('#warehouse'), oldWh = wh.value;
+      const warehouses = [...new Set(body.batches.map(b => b.warehouse).filter(Boolean))].sort();
+      wh.innerHTML = '<option value="all">全部仓库</option>' + warehouses.map(w => `<option value="${esc(w)}">${esc(w)}</option>`).join('');
+      if ([...wh.options].some(o => o.value === oldWh)) wh.value = oldWh;
+      render(); if (selected) openBatch(selected);
+    } catch (e) { setError(e.message || '读取数据失败'); }
+  }
+  ['month','warehouse','search'].forEach(id => $(`#${id}`).addEventListener('input', () => { page = 0; render(); }));
+  $('#estimate').onchange = () => { page = 0; load(); };
+  $('#high').onclick = () => { highOnly = !highOnly; page = 0; $('#high').classList.toggle('on', highOnly); render(); };
+  $('#prev').onclick = () => { page = Math.max(0, page - 1); render(); };
+  $('#next').onclick = () => { page += 1; render(); };
+  $('#refresh').onclick = () => load(true); $('#close').onclick = close; $('#drawerback').onclick = close;
+  load();
+})();
