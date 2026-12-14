@@ -43,22 +43,29 @@
   }
   function close() { $('#drawer').classList.remove('open'); $('#drawerback').classList.remove('open'); selected = null; }
   function setError(message) { $('#alert').textContent = message; $('#alert').style.display = 'block'; $('#sourceStatus').textContent = '读取失败'; $('#rows').innerHTML = `<tr><td class="empty" colspan="7">${esc(message)}</td></tr>`; }
-  async function load(forceRefresh = false) {
-    $('#sourceStatus').textContent = '正在读取只读数据…';
+  function showAlert(message) { $('#alert').textContent = message; $('#alert').style.display = 'block'; }
+  async function fetchJson(url, options = {}) {
+    const res = await fetch(url, options);
+    const contentType = res.headers.get('content-type') || '';
+    const responseText = await res.text();
+    if (!/\bapplication\/(?:[\w.+-]*\+)?json\b/i.test(contentType)) {
+      const excerpt = responseText.trim().replace(/\s+/g, ' ').slice(0, 240);
+      throw new Error(`接口返回非 JSON（HTTP ${res.status}，${contentType || '无 Content-Type'}）：${excerpt || '响应正文为空'}`);
+    }
+    let body;
+    try { body = JSON.parse(responseText); }
+    catch (_) { throw new Error(`接口 JSON 解析失败（HTTP ${res.status}）：${responseText.trim().slice(0, 240)}`); }
+    if (!res.ok || body.ok === false) throw new Error(body.error || body.detail || `读取失败 (${res.status})`);
+    return body;
+  }
+  async function loadSaved() {
+    $('#sourceStatus').textContent = '读取本地结果…';
     try {
-      const res = await fetch(`/api/batch-aftersale?estimate=${$('#estimate').checked ? 1 : 0}&refresh=${forceRefresh ? 1 : 0}`, {cache:'no-store'});
-      const contentType = res.headers.get('content-type') || '';
-      const responseText = await res.text();
-      if (!/\bapplication\/(?:[\w.+-]*\+)?json\b/i.test(contentType)) {
-        const excerpt = responseText.trim().replace(/\s+/g, ' ').slice(0, 240);
-        throw new Error(`接口返回非 JSON（HTTP ${res.status}，${contentType || '无 Content-Type'}）：${excerpt || '响应正文为空'}`);
-      }
-      let body;
-      try { body = JSON.parse(responseText); }
-      catch (_) { throw new Error(`接口 JSON 解析失败（HTTP ${res.status}）：${responseText.trim().slice(0, 240)}`); }
-      if (!res.ok || !body.ok) throw new Error(body.error || body.detail || `读取失败 (${res.status})`);
+      const body = await fetchJson(`/api/batch-aftersale?estimate=${$('#estimate').checked ? 1 : 0}`, {cache:'no-store'});
       data = body; $('#alert').style.display = 'none';
-      $('#sourceStatus').textContent = `${body.source || '飞书只读'} · Asia/Taipei`;
+      const generated = body.generated_at ? new Date(body.generated_at).toLocaleString('zh-CN', {timeZone:'Asia/Taipei'}) : '未知';
+      $('#generatedAt').textContent = `数据生成于 ${generated}（台北）`;
+      $('#sourceStatus').textContent = `${body.source || '本地快照'} · Asia/Taipei`;
       $('#kBatches').textContent = num(body.summary.batches);
       $('#kAssigned').textContent = num(body.summary.uniquely_attributed);
       $('#kPending').textContent = num(body.summary.pending_allocation);
@@ -74,13 +81,50 @@
       render(); if (selected) openBatch(selected);
     } catch (e) { setError(e.message || '读取数据失败'); }
   }
+  async function pollRefreshStatus() {
+    try {
+      const status = await fetchJson('/api/batch-aftersale/status', {cache:'no-store'});
+      if (status.state === 'running') {
+        $('#sourceStatus').textContent = status.message || '后台读取中…';
+        $('#refresh').disabled = true;
+        setTimeout(pollRefreshStatus, 2000);
+        return;
+      }
+      $('#refresh').disabled = false;
+      if (status.state === 'failed') {
+        $('#sourceStatus').textContent = '更新失败';
+        showAlert(status.error || status.message || '读取失败');
+      } else if (status.state === 'succeeded') {
+        $('#sourceStatus').textContent = '更新完成';
+        await loadSaved();
+      } else {
+        $('#sourceStatus').textContent = '可更新';
+      }
+    } catch (e) {
+      $('#refresh').disabled = false;
+      showAlert(e.message || '读取任务状态失败');
+    }
+  }
+  async function startRefresh() {
+    $('#refresh').disabled = true;
+    $('#sourceStatus').textContent = '正在启动后台读取…';
+    $('#alert').style.display = 'none';
+    try {
+      await fetchJson('/api/batch-aftersale/refresh', {method:'POST'});
+      await pollRefreshStatus();
+    } catch (e) {
+      $('#refresh').disabled = false;
+      showAlert(e.message || '无法启动更新');
+      $('#sourceStatus').textContent = '更新失败';
+    }
+  }
   ['month','warehouse','search'].forEach(id => $(`#${id}`).addEventListener('input', () => { page = 0; render(); }));
-  $('#estimate').onchange = () => { page = 0; load(); };
+  $('#estimate').onchange = () => { page = 0; loadSaved(); };
   $('#high').onclick = () => { highOnly = !highOnly; page = 0; $('#high').classList.toggle('on', highOnly); render(); };
   $('#prev').onclick = () => { page = Math.max(0, page - 1); render(); };
   $('#next').onclick = () => { page += 1; render(); };
-  $('#refresh').onclick = () => load(true); $('#close').onclick = close; $('#drawerback').onclick = close;
+  $('#refresh').onclick = startRefresh; $('#close').onclick = close; $('#drawerback').onclick = close;
   const initialSearch = new URLSearchParams(location.search).get('search');
   if (initialSearch) $('#search').value = initialSearch;
-  load();
+  loadSaved(); pollRefreshStatus();
 })();

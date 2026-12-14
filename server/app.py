@@ -446,23 +446,33 @@ def batch_aftersale_js():
 
 
 @app.get("/api/batch-aftersale")
-def api_batch_aftersale(estimate: int = 0, refresh: int = 0):
-    """只读批次售后率。快照目录仅用于本地 QA，生产默认读飞书。"""
-    snapshot_dir = os.environ.get("VOC_BATCH_AFTERSALE_SNAPSHOT_DIR", "").strip()
+def api_batch_aftersale(estimate: int = 0):
+    """只读取 VOC_DATA_DIR 中最近一次原子生成的批次结果文件。"""
     try:
-        if snapshot_dir:
-            result = batch_aftersale.load_snapshot(Path(snapshot_dir), estimate=bool(estimate))
-            result["source"] = "本地快照回放"
-            return result
-        app_id, app_secret, _source = _feishu_creds()
-        if not app_id or not app_secret:
-            return JSONResponse({"ok": False, "error": "未配置飞书只读凭证。请配置 VOC_FEISHU_APP_ID / VOC_FEISHU_APP_SECRET 后刷新。"})
-        return batch_aftersale.load_live(app_id, app_secret, estimate=bool(estimate),
-                                         refresh=bool(refresh))
+        return batch_aftersale.read_saved_result(BASE, estimate=bool(estimate))
     except Exception as exc:
-        # Keep source rows and credentials out of the client response.
         message = str(exc).strip() or type(exc).__name__
         return JSONResponse({"ok": False, "error": message})
+
+
+@app.get("/api/batch-aftersale/status")
+def api_batch_aftersale_status():
+    """只读后台刷新状态文件；不会启动读取。"""
+    return batch_aftersale.read_refresh_status(BASE)
+
+
+@app.post("/api/batch-aftersale/refresh")
+def api_batch_aftersale_refresh():
+    """仅由用户点击触发一次后台飞书读取。"""
+    app_id, app_secret, _source = _feishu_creds()
+    if not app_id or not app_secret:
+        return JSONResponse({"ok": False, "state": "failed",
+                             "error": "未配置飞书只读凭证。请配置 VOC_FEISHU_APP_ID / VOC_FEISHU_APP_SECRET。"})
+    try:
+        return batch_aftersale.start_refresh(BASE, app_id, app_secret)
+    except Exception as exc:
+        message = str(exc).strip() or type(exc).__name__
+        return JSONResponse({"ok": False, "state": "failed", "error": message})
 
 
 @app.get("/feishu-guide.html")

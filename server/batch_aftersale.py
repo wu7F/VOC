@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import os
 import re
+import tempfile
 import threading
 import time
+import uuid
 from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from . import feishu
+from . import adapters, feishu
+from .sales_lock import try_lock
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 ORDER_WIKI = "https://oms7tcl6bo.feishu.cn/wiki/EGDFwkW3nimA1KkT5xxcS3d1n9c?sheet=SgTdu"
@@ -31,8 +36,18 @@ SPECIAL_POS = {"ZJ2026-4-1", "ZN2026-7-6"}
 # exported snapshot's observed bytes per row and reduces historical reads to
 # about 40 requests. An all-empty chunk after populated rows ends the scan.
 READ_CHUNK_ROWS = 2000
-_LIVE_CACHE_LOCK = threading.Lock()
-_LIVE_CACHE = {"loaded_at": 0.0, "value": None}
+REQUEST_INTERVAL_SECONDS = 0.5
+RESULT_FILENAME = "batch_aftersale_result.json"
+STATUS_FILENAME = "batch_aftersale_refresh_status.json"
+_TASK_STATE_LOCK = threading.Lock()
+_TASK_LOCK_NAME = "batch-aftersale-refresh"
+_REQUEST_PACE_LOCK = threading.Lock()
+_LAST_VALUE_REQUEST = 0.0
+
+ORDER_COLUMNS = ("订单号", "warehouse_order_code", "数据日期", "系统创建时间")
+LOG_COLUMNS = ("application_code", "ref_no", "receiving_code", "ibl_quantity_change",
+               "数据日期", "ibl_add_time", "warehouse_desc", "warehouse_id", "product_barcode")
+AFTERSALE_COLUMNS = ("订单号", "售后日期", "SKU", "来源表")
 
 
 def _text(value) -> str:
@@ -73,7 +88,7 @@ def _spreadsheet_from_wiki(wiki_token: str, app_id: str, app_secret: str) -> str
 
 
 def _read_target_sheets(app_id: str, app_secret: str) -> tuple[list[dict], list[dict], list[dict]]:
-    """只读三个指定工作表；售后表按订单表电子表格中的工作表名定位。"""
+    """Compatibility helper for offline tests; live refresh uses streaming readers."""
     order_token = _spreadsheet_from_wiki("EGDFwkW3nimA1KkT5xxcS3d1n9c", app_id, app_secret)
     log_token = _spreadsheet_from_wiki("SDh4wQwN6i1VVkkB5jZczpTZnQd", app_id, app_secret)
     token = feishu.get_tenant_token(app_id, app_secret)
@@ -107,27 +122,44 @@ def _column_name(index: int) -> str:
     return result
 
 
-def _sheet_values_chunked(token: str, spreadsheet_token: str, sheet: dict) -> list[list]:
+def _pace_value_request() -> None:
+    """Keep value-range reads spaced even when the next table starts a new iterator."""
+    global _LAST_VALUE_REQUEST
+    with _REQUEST_PACE_LOCK:
+        now = time.monotonic()
+        wait = REQUEST_INTERVAL_SECONDS - (now - _LAST_VALUE_REQUEST)
+        if _LAST_VALUE_REQUEST and wait > 0:
+            time.sleep(wait)
+        _LAST_VALUE_REQUEST = time.monotonic()
+
+
+def _iter_sheet_value_chunks(token: str, spreadsheet_token: str, sheet: dict, *,
+                             start_column: int = 1, end_column: int | None = None,
+                             stats: dict | None = None):
     props = sheet.get("grid_properties") or {}
     row_count, column_count = props.get("row_count"), props.get("column_count")
     if type(row_count) is not int or row_count < 1 or type(column_count) is not int or column_count < 1:
         raise feishu.FeishuError("批次售后工作表网格信息不完整。")
+    end_column = end_column or column_count
+    if start_column < 1 or end_column < start_column or end_column > column_count:
+        raise feishu.FeishuError("批次售后工作表读取列范围无效。")
     sheet_id = sheet.get("sheet_id") or ""
-    end_column = _column_name(column_count)
-    result: list[list] = []
+    first_column_name, end_column_name = _column_name(start_column), _column_name(end_column)
+    width = end_column - start_column + 1
     revision = None
     has_seen_data = False
-    stopped_on_empty_chunk = False
-    rows_read = 0
     for start in range(1, row_count + 1, READ_CHUNK_ROWS):
         end = min(start + READ_CHUNK_ROWS - 1, row_count)
-        range_name = f"{sheet_id}!A{start}:{end_column}{end}"
+        range_name = f"{sheet_id}!{first_column_name}{start}:{end_column_name}{end}"
         encoded_range = quote(range_name, safe="")
+        _pace_value_request()
         response = feishu._http_json(
             "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=ToString"
             "&dateTimeRenderOption=FormattedString" %
             (feishu._OPEN, spreadsheet_token, encoded_range),
             headers={"Authorization": "Bearer " + token})
+        if stats is not None:
+            stats["requests"] = stats.get("requests", 0) + 1
         data = response.get("data") or {}
         value_range = data.get("valueRange")
         if not isinstance(value_range, dict) or not isinstance(value_range.get("values", []), list):
@@ -144,25 +176,121 @@ def _sheet_values_chunked(token: str, spreadsheet_token: str, sheet: dict) -> li
             raise feishu.FeishuError(f"批次售后工作表分块读取范围不匹配：{range_name}")
         chunk_rows = []
         for row in values:
-            if not isinstance(row, list) or len(row) > column_count:
+            if not isinstance(row, list) or len(row) > width:
                 raise feishu.FeishuError(f"批次售后工作表分块行格式不匹配：{range_name}")
-            chunk_rows.append(list(row) + [""] * (column_count - len(row)))
+            chunk_rows.append(list(row) + [""] * (width - len(row)))
         # Sheets omits trailing empty rows from values; restore their positions
         # so subsequent chunks remain aligned and no row range is skipped.
-        chunk_rows.extend([[""] * column_count for _ in range(expected_rows - len(values))])
-        if has_seen_data and not any(any(_text(cell) for cell in row) for row in chunk_rows):
-            stopped_on_empty_chunk = True
+        chunk_rows.extend([[""] * width for _ in range(expected_rows - len(values))])
+        chunk_has_data = any(any(_text(cell) for cell in row) for row in chunk_rows)
+        if has_seen_data and not chunk_has_data:
             break
-        result.extend(chunk_rows)
-        rows_read += expected_rows
-        if len(result) != rows_read:
-            raise feishu.FeishuError("批次售后工作表分块拼接行数不一致。")
-        if any(any(_text(cell) for cell in row) for row in chunk_rows):
+        if stats is not None:
+            stats["grid_rows_scanned"] = stats.get("grid_rows_scanned", 0) + expected_rows
+        if chunk_has_data:
             has_seen_data = True
-    if len(result) != rows_read or (not stopped_on_empty_chunk and rows_read != row_count):
-        raise feishu.FeishuError(
-            f"批次售后工作表读取行数不一致：预期 {rows_read}，实际 {len(result)}")
-    return result
+        yield start, end, chunk_rows
+
+
+def _sheet_values_chunked(token: str, spreadsheet_token: str, sheet: dict) -> list[list]:
+    """Compatibility helper; production consumes each validated chunk immediately."""
+    return [row for _start, _end, chunk in _iter_sheet_value_chunks(token, spreadsheet_token, sheet)
+            for row in chunk]
+
+
+def _iter_sheet_column_pair_chunks(token: str, spreadsheet_token: str, sheet: dict,
+                                   columns: tuple[int, int] = (3, 37),
+                                   stats: dict | None = None):
+    """Read only the two needed shipment columns (PO# C and receipt code AK)."""
+    props = sheet.get("grid_properties") or {}
+    row_count, column_count = props.get("row_count"), props.get("column_count")
+    if type(row_count) is not int or row_count < 1 or type(column_count) is not int or column_count < max(columns):
+        raise feishu.FeishuError("出货表网格不包含 C 列和 AK 列。")
+    revision = None
+    has_seen_data = False
+    sheet_id = sheet.get("sheet_id") or ""
+    if stats is not None:
+        stats.setdefault("requests", 0)
+        stats["grid_rows"] = row_count
+        stats["grid_columns"] = column_count
+        stats["columns_read"] = len(columns)
+        stats["grid_rows_scanned"] = 0
+    for start in range(1, row_count + 1, READ_CHUNK_ROWS):
+        end = min(start + READ_CHUNK_ROWS - 1, row_count)
+        expected_rows = end - start + 1
+        column_values = []
+        for column in columns:
+            column_name = _column_name(column)
+            range_name = f"{sheet_id}!{column_name}{start}:{column_name}{end}"
+            _pace_value_request()
+            response = feishu._http_json(
+                "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=ToString"
+                "&dateTimeRenderOption=FormattedString" %
+                (feishu._OPEN, spreadsheet_token, quote(range_name, safe="")),
+                headers={"Authorization": "Bearer " + token})
+            if stats is not None:
+                stats["requests"] += 1
+            data = response.get("data") or {}
+            value_range = data.get("valueRange")
+            values = value_range.get("values", []) if isinstance(value_range, dict) else None
+            if not isinstance(values, list) or len(values) > expected_rows:
+                raise feishu.FeishuError(f"出货表分块读取范围不匹配：{range_name}")
+            current_revision = data.get("revision", value_range.get("revision"))
+            if current_revision is None:
+                raise feishu.FeishuError(f"出货表读取缺少版本号：{range_name}")
+            if revision is not None and current_revision != revision:
+                raise feishu.FeishuError("读取过程中出货表发生变化，请重试。")
+            revision = current_revision
+            normalized = []
+            for row in values:
+                if not isinstance(row, list) or len(row) > 1:
+                    raise feishu.FeishuError(f"出货表分块列格式不匹配：{range_name}")
+                normalized.append(row[0] if row else "")
+            normalized.extend([""] * (expected_rows - len(normalized)))
+            column_values.append(normalized)
+        chunk = [[column_values[0][i], column_values[1][i]] for i in range(expected_rows)]
+        chunk_has_data = any(any(adapters.cell_text(cell) for cell in row) for row in chunk)
+        if has_seen_data and not chunk_has_data:
+            break
+        if stats is not None:
+            stats["grid_rows_scanned"] += expected_rows
+        if chunk_has_data:
+            has_seen_data = True
+        yield start, end, chunk
+
+
+def _iter_projected_rows(token: str, spreadsheet_token: str, sheet: dict,
+                         columns: tuple[str, ...], date_keys: tuple[str, ...],
+                         stats: dict):
+    header = None
+    indexes = None
+    stats.update({"grid_rows": (sheet.get("grid_properties") or {}).get("row_count", 0),
+                  "grid_columns": (sheet.get("grid_properties") or {}).get("column_count", 0),
+                  "rows_read": 0, "parseable_date_rows": 0, "requests": 0,
+                  "grid_rows_scanned": 0})
+    for _start, _end, chunk in _iter_sheet_value_chunks(
+            token, spreadsheet_token, sheet, stats=stats):
+        first_chunk = indexes is None
+        if first_chunk:
+            header_index = adapters.find_header_row(chunk[:15])
+            header = adapters.make_cols(chunk[header_index])
+            indexes = {name: i for i, name in enumerate(header) if name in columns}
+            row_iter = chunk[header_index + 1:]
+        else:
+            row_iter = chunk
+        for raw in row_iter:
+            source = adapters.row_to_dict(raw, header)
+            if not source:
+                continue
+            row = {name: source.get(name, "") for name in columns if name in indexes}
+            if not row:
+                continue
+            stats["rows_read"] += 1
+            if _row_date(row, *date_keys):
+                stats["parseable_date_rows"] += 1
+            yield row
+    if indexes is None:
+        raise feishu.FeishuError("批次售后工作表没有可读取的表头。")
 
 
 def _rows_for_sheet(token: str, spreadsheet_token: str, sheet: dict) -> list[dict]:
@@ -171,46 +299,75 @@ def _rows_for_sheet(token: str, spreadsheet_token: str, sheet: dict) -> list[dic
     return rows
 
 
-def _shipment_po_map(app_id: str, app_secret: str) -> dict[str, str]:
-    """读取三个出货工作表的 C 列 PO#、AK 列入库单号，向下填充合并单元格。"""
+def _shipment_po_map(app_id: str, app_secret: str, diagnostics: dict | None = None) -> dict[str, str]:
+    """分块读取出货表 C、AK 两列，处理后只保留 PO 与入库单号映射。"""
     out: dict[str, str] = {}
     token = feishu.get_tenant_token(app_id, app_secret)
+    shipment_stats = {"sheets": [], "rows_read": 0, "columns_read": 2, "requests": 0}
+    started_all = time.perf_counter()
     for url in SHIPMENT_SHEETS:
+        sheet_started = time.perf_counter()
         info = feishu.parse_feishu_url(url)
         spreadsheet = info["token"]
         sheet_id = info.get("sheet_id") or ""
-        values, _name = feishu.fetch_sheets_rows(token, spreadsheet, sheet_id)
-        if not values:
-            continue
-        head = next((i for i, row in enumerate(values[:30])
-                     if any("PO#" in _text(x) or _text(x) == "PO" for x in row)
-                     and any("入库单号" in _text(x) for x in row)), None)
-        if head is None:
-            # Known workbook layout is C=PO, AK=receiving code; tolerate title rows.
-            head = 0
-            po_col, code_col = 2, 36
-        else:
-            header = values[head]
-            po_col = next((i for i, v in enumerate(header) if "PO#" in _text(v) or _text(v) == "PO"), 2)
-            code_col = next((i for i, v in enumerate(header) if "入库单号" in _text(v)), 36)
+        sheet = _find_sheet(feishu._sheets_of(token, spreadsheet), sheet_id)
+        props = sheet.get("grid_properties") or {}
+        if type(props.get("column_count")) is not int or props["column_count"] < 37:
+            raise feishu.FeishuError("出货表没有包含 C 列和 AK 列。")
         current_po = ""
-        for row in values[head + 1:]:
-            po = _text(row[po_col] if len(row) > po_col else "")
-            code = _text(row[code_col] if len(row) > code_col else "")
-            if po:
-                current_po = po
-            # Extract only the actual receiving code after the source label.
-            match = re.search(r"R\d{8,}", code)
-            if current_po and match:
-                out[match.group(0)] = current_po
+        header_found = False
+        sheet_rows = 0
+        sheet_stats = {"requests": 0}
+        for _start, _end, chunk in _iter_sheet_column_pair_chunks(
+                token, spreadsheet, sheet, stats=sheet_stats):
+            if not header_found:
+                header_index = next((i for i, row in enumerate(chunk[:30])
+                                     if ("PO#" in adapters.cell_text(row[0])
+                                         or adapters.cell_text(row[0]) == "PO")
+                                     and "入库单号" in adapters.cell_text(row[1])), None)
+                header_index = 0 if header_index is None else header_index
+                rows = chunk[header_index + 1:]
+                header_found = True
+            else:
+                rows = chunk
+            for row in rows:
+                if not any(_text(cell) for cell in row):
+                    continue
+                sheet_rows += 1
+                po = adapters.cell_text(row[0] if row else "")
+                code = adapters.cell_text(row[1] if len(row) > 1 else "")
+                if po:
+                    current_po = po
+                match = re.search(r"R\d{8,}", code)
+                if current_po and match:
+                    out[match.group(0)] = current_po
+        shipment_stats["rows_read"] += sheet_rows
+        shipment_stats["requests"] += sheet_stats["requests"]
+        shipment_stats["sheets"].append({
+            "sheet_id": sheet_id, "rows_read": sheet_rows, "columns_read": 2,
+            "grid_columns": props.get("column_count", 0),
+            "grid_rows": props.get("row_count", 0),
+            "grid_rows_scanned": sheet_stats.get("grid_rows_scanned", 0),
+            "requests": sheet_stats["requests"],
+            "elapsed_seconds": round(time.perf_counter() - sheet_started, 3),
+        })
+    shipment_stats["elapsed_seconds"] = round(time.perf_counter() - started_all, 3)
+    shipment_stats["po_mapping_count"] = len(out)
+    if diagnostics is not None:
+        diagnostics.update(shipment_stats)
     return out
 
 
 def _clean_row(row: dict, date_keys: tuple[str, ...]) -> dict:
-    cleaned = {str(k).strip(): _text(v) for k, v in row.items()}
-    parsed = _row_date(cleaned, *date_keys)
-    cleaned["__date"] = parsed
-    return cleaned
+    # Projected rows already contain only approved columns. Normalize in place
+    # to avoid holding a second full copy of the three source tables on a 1 GiB
+    # server while building the dashboard.
+    for key in tuple(row):
+        normalized_key = str(key).strip()
+        value = _text(row.pop(key))
+        row[normalized_key] = value
+    row["__date"] = _row_date(row, *date_keys)
+    return row
 
 
 def build_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict],
@@ -274,8 +431,7 @@ def build_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict]
             candidates = sku_candidates
         candidates.intersection_update(batches)
         event = {"date": row["__date"], "month": row["__date"][:7],
-                 "order_no": order_no, "sku": sku,
-                 "source": _text(row.get("来源表")), "candidate_count": len(candidates)}
+                 "sku": sku, "candidate_count": len(candidates)}
         if len(candidates) == 1:
             code = next(iter(candidates))
             batches[code]["attributed"] += 1
@@ -328,21 +484,158 @@ def build_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict]
             "batches": result_batches, "events": event_records}
 
 
-def load_live(app_id: str, app_secret: str, *, estimate: bool = False,
-              refresh: bool = False) -> dict:
-    """最多缓存 5 分钟，避免筛选和归属开关重复拉取 5 万行日志。"""
-    with _LIVE_CACHE_LOCK:
-        cached = _LIVE_CACHE["value"]
-        fresh = time.time() - _LIVE_CACHE["loaded_at"] < 300
-    if refresh or not cached or not fresh:
-        source_rows = _read_target_sheets(app_id, app_secret)
-        po = _shipment_po_map(app_id, app_secret)
-        with _LIVE_CACHE_LOCK:
-            _LIVE_CACHE["value"] = (source_rows, po)
-            _LIVE_CACHE["loaded_at"] = time.time()
-    else:
-        source_rows, po = cached
-    return build_dashboard(*source_rows, po, estimate=estimate)
+def _live_result_file(data_dir: Path | str) -> Path:
+    return Path(data_dir) / RESULT_FILENAME
+
+
+def _status_file(data_dir: Path | str) -> Path:
+    return Path(data_dir) / STATUS_FILENAME
+
+
+def _atomic_json_write(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".tmp",
+                                         delete=False) as handle:
+            temp_path = Path(handle.name)
+            json.dump(value, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
+
+def read_saved_result(data_dir: Path | str, *, estimate: bool = False) -> dict:
+    path = _live_result_file(data_dir)
+    if not path.exists():
+        return {"ok": False, "error": "还没有生成批次数据，请点击“更新数据”。"}
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        view = (stored.get("views") or {}).get("estimate" if estimate else "default")
+        if not isinstance(view, dict) or not view.get("ok"):
+            raise ValueError("批次结果文件格式不正确。")
+        return {**view, "source": "后台结果文件", "generated_at": stored.get("generated_at"),
+                "diagnostics": stored.get("diagnostics") or {}}
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return {"ok": False, "error": f"读取批次结果文件失败：{exc}"}
+
+
+def read_refresh_status(data_dir: Path | str) -> dict:
+    path = _status_file(data_dir)
+    try:
+        status = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    except (OSError, json.JSONDecodeError):
+        status = None
+    if not isinstance(status, dict):
+        return {"ok": True, "state": "idle", "message": "尚未请求更新。"}
+    if status.get("state") == "running":
+        # A process restart releases the OS lock; mark orphaned work as failed.
+        lock_context = try_lock(data_dir, _TASK_LOCK_NAME)
+        acquired = lock_context.__enter__()
+        if acquired:
+            lock_context.__exit__(None, None, None)
+            status = {"ok": True, "state": "failed", "message": "后台进程已中断，请重新点击更新。",
+                      "error": "服务进程在读取完成前退出。",
+                      "started_at": status.get("started_at")}
+            _atomic_json_write(path, status)
+        else:
+            lock_context.__exit__(None, None, None)
+    status.setdefault("ok", True)
+    return status
+
+
+def _build_live_snapshot(app_id: str, app_secret: str) -> dict:
+    token = feishu.get_tenant_token(app_id, app_secret)
+    order_token = _spreadsheet_from_wiki("EGDFwkW3nimA1KkT5xxcS3d1n9c", app_id, app_secret)
+    log_token = _spreadsheet_from_wiki("SDh4wQwN6i1VVkkB5jZczpTZnQd", app_id, app_secret)
+    order_sheets = feishu._sheets_of(token, order_token)
+    log_sheets = feishu._sheets_of(token, log_token)
+    order_sheet = _find_sheet(order_sheets, "SgTdu")
+    log_sheet = _find_sheet(log_sheets, LOG_SHEET_ID)
+    aftersale_sheet = next((s for s in order_sheets if s.get("title") == AFTERSALE_SHEET_TITLE), None)
+    if not aftersale_sheet:
+        raise feishu.FeishuError("订单电子表格中找不到“售后订单”工作表。")
+
+    diagnostics = {"tables": {}}
+    read_sets = (
+        ("orders", order_token, order_sheet, ORDER_COLUMNS, ("数据日期", "系统创建时间")),
+        ("logs", log_token, log_sheet, LOG_COLUMNS, ("数据日期", "ibl_add_time")),
+        ("aftersales", order_token, aftersale_sheet, AFTERSALE_COLUMNS, ("售后日期",)),
+    )
+    source_rows = {}
+    for name, spreadsheet, sheet, columns, date_keys in read_sets:
+        started = time.perf_counter()
+        stats = {}
+        source_rows[name] = list(_iter_projected_rows(
+            token, spreadsheet, sheet, columns, date_keys, stats))
+        stats["elapsed_seconds"] = round(time.perf_counter() - started, 3)
+        diagnostics["tables"][name] = stats
+
+    order_numbers = {_text(row.get("订单号")) for row in source_rows["orders"] if _text(row.get("订单号"))}
+    ref_numbers = {_text(row.get("ref_no")) for row in source_rows["logs"] if _text(row.get("ref_no"))}
+    diagnostics["order_log_ref_intersection_count"] = len(order_numbers & ref_numbers)
+
+    shipment_diagnostics = {}
+    po_by_receipt = _shipment_po_map(app_id, app_secret, shipment_diagnostics)
+    diagnostics["shipment"] = shipment_diagnostics
+
+    default_view = build_dashboard(source_rows["orders"], source_rows["logs"],
+                                   source_rows["aftersales"], po_by_receipt)
+    estimated_view = build_dashboard(source_rows["orders"], source_rows["logs"],
+                                     source_rows["aftersales"], po_by_receipt, estimate=True)
+    generated_at = datetime.now(TAIPEI).isoformat(timespec="seconds")
+    return {"generated_at": generated_at, "diagnostics": diagnostics,
+            "views": {"default": default_view, "estimate": estimated_view}}
+
+
+def _refresh_worker(data_dir: Path, app_id: str, app_secret: str,
+                    job_id: str, lock_context) -> None:
+    try:
+        result = _build_live_snapshot(app_id, app_secret)
+        _atomic_json_write(_live_result_file(data_dir), result)
+        status = {"ok": True, "state": "succeeded", "message": "更新完成。",
+                  "job_id": job_id, "generated_at": result["generated_at"],
+                  "diagnostics": result["diagnostics"]}
+        _atomic_json_write(_status_file(data_dir), status)
+    except Exception as exc:
+        status = {"ok": True, "state": "failed", "message": "读取失败。",
+                  "error": str(exc).strip() or type(exc).__name__, "job_id": job_id}
+        _atomic_json_write(_status_file(data_dir), status)
+    finally:
+        lock_context.__exit__(None, None, None)
+
+
+def start_refresh(data_dir: Path | str, app_id: str, app_secret: str) -> dict:
+    """Start a single on-demand read task; nothing is fetched during app startup."""
+    root = Path(data_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    with _TASK_STATE_LOCK:
+        lock_context = try_lock(root, _TASK_LOCK_NAME)
+        if not lock_context.__enter__():
+            lock_context.__exit__(None, None, None)
+            status = read_refresh_status(root)
+            if status.get("state") != "running":
+                status = {"ok": True, "state": "running", "message": "已有后台任务正在读取。"}
+            return status
+        job_id = uuid.uuid4().hex
+        status = {"ok": True, "state": "running", "message": "读取中。",
+                  "job_id": job_id, "started_at": datetime.now(TAIPEI).isoformat(timespec="seconds")}
+        _atomic_json_write(_status_file(root), status)
+        thread = threading.Thread(target=_refresh_worker,
+                                  args=(root, app_id, app_secret, job_id, lock_context),
+                                  name="batch-aftersale-refresh", daemon=True)
+        try:
+            thread.start()
+        except Exception as exc:
+            lock_context.__exit__(None, None, None)
+            status = {"ok": True, "state": "failed", "message": "后台任务启动失败。",
+                      "error": str(exc).strip() or type(exc).__name__, "job_id": job_id}
+            _atomic_json_write(_status_file(root), status)
+        return status
 
 
 def load_snapshot(directory: Path, *, estimate: bool = False) -> dict:

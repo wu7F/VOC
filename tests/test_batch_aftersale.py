@@ -1,6 +1,10 @@
 import unittest
 import json
 import re
+import tempfile
+import threading
+import time
+from pathlib import Path
 from urllib.parse import unquote, urlparse
 from unittest.mock import patch
 
@@ -194,18 +198,156 @@ class BatchAftersaleTests(unittest.TestCase):
                         "grid_properties": {"row_count": 3, "column_count": 2},
                     })
 
-    def test_live_endpoint_returns_original_error_as_json_200(self):
+    def test_projected_stream_drops_unneeded_contact_columns(self):
+        values = [["订单号", "数据日期", "客户邮箱"],
+                  ["O-1", "2026-08-02", "person@example.test"],
+                  ["", "", ""]]
+        calls = []
+
+        def fake_get(url, *, headers):
+            name = unquote(urlparse(url).path.split("/values/")[1])
+            calls.append(name)
+            return {"data": {"revision": 3, "valueRange": {"values": values}}}
+
+        stats = {}
+        with (patch.object(batch_aftersale, "READ_CHUNK_ROWS", 3),
+              patch.object(batch_aftersale, "REQUEST_INTERVAL_SECONDS", 0),
+              patch.object(feishu, "_http_json", side_effect=fake_get)):
+            rows = list(batch_aftersale._iter_projected_rows(
+                "token", "spreadsheet", {
+                    "sheet_id": "Synthetic",
+                    "grid_properties": {"row_count": 3, "column_count": 3},
+                }, ("订单号", "数据日期"), ("数据日期",), stats))
+
+        self.assertEqual(rows, [{"订单号": "O-1", "数据日期": "2026-08-02"}])
+        self.assertEqual(stats["parseable_date_rows"], 1)
+        self.assertEqual(stats["requests"], 1)
+        self.assertEqual(calls, ["Synthetic!A1:C3"])
+
+    def test_shipment_reader_requests_only_po_and_receipt_columns(self):
+        sheet = {"sheet_id": "Shipment", "grid_properties": {"row_count": 4, "column_count": 37}}
+        calls = []
+
+        def fake_get(url, *, headers):
+            range_name = unquote(urlparse(url).path.split("/values/")[1])
+            calls.append(range_name)
+            cells = {"Shipment!C1:C4": [["PO#"], ["PO-1"], [""], [""]],
+                     "Shipment!AK1:AK4": [["易仓入库单号"], ["R12345678"], ["R87654321"], [""]]}
+            return {"data": {"revision": 5, "valueRange": {"values": cells[range_name]}}}
+
+        with (patch.object(batch_aftersale, "REQUEST_INTERVAL_SECONDS", 0),
+              patch.object(feishu, "_http_json", side_effect=fake_get)):
+            chunks = list(batch_aftersale._iter_sheet_column_pair_chunks(
+                "token", "spreadsheet", sheet))
+
+        self.assertEqual(calls, ["Shipment!C1:C4", "Shipment!AK1:AK4"])
+        self.assertEqual(chunks[0][2][1], ["PO-1", "R12345678"])
+        self.assertEqual(chunks[0][2][2], ["", "R87654321"])
+
+    def test_saved_api_never_starts_a_live_read(self):
         from server import app as app_module
 
-        with (patch.object(app_module, "_feishu_creds", return_value=("app", "secret", "env")),
-              patch.object(batch_aftersale, "load_live", side_effect=feishu.FeishuError(
-                  "飞书接口返回错误（code=90221）：data exceeded 10485760 bytes"))):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(app_module, "BASE", Path(tmp)), \
+             patch.object(batch_aftersale, "_build_live_snapshot", side_effect=AssertionError("must not fetch")):
             response = app_module.api_batch_aftersale()
 
-        self.assertEqual(response.status_code, 200)
-        payload = json.loads(response.body)
-        self.assertFalse(payload["ok"])
-        self.assertEqual(payload["error"], "飞书接口返回错误（code=90221）：data exceeded 10485760 bytes")
+        self.assertFalse(response["ok"])
+        self.assertIn("更新数据", response["error"])
+
+    def test_live_snapshot_records_privacy_safe_read_diagnostics(self):
+        order_sheets = [
+            {"sheet_id": "SgTdu", "title": "orders", "grid_properties": {"row_count": 3, "column_count": 20}},
+            {"sheet_id": "After", "title": "售后订单", "grid_properties": {"row_count": 2, "column_count": 12}},
+        ]
+        log_sheets = [
+            {"sheet_id": batch_aftersale.LOG_SHEET_ID, "title": "logs",
+             "grid_properties": {"row_count": 2, "column_count": 15}},
+        ]
+        projected = {
+            "orders": [{"订单号": "W1", "warehouse_order_code": "WOC1", "数据日期": "2026-08-01"}],
+            "logs": [{"ref_no": "W1", "receiving_code": "R1", "application_code": "订单签出",
+                      "ibl_quantity_change": "-1", "数据日期": "2026-08-01"}],
+            "aftersales": [{"订单号": "W1", "售后日期": "2026-08-02", "SKU": "SKU1"}],
+        }
+
+        def fake_rows(_token, _spreadsheet, sheet, columns, _date_keys, stats):
+            name = sheet["title"]
+            stats.update({"rows_read": 1, "parseable_date_rows": 1,
+                          "requests": 1, "grid_rows_scanned": 2,
+                          "grid_rows": sheet["grid_properties"]["row_count"],
+                          "grid_columns": sheet["grid_properties"]["column_count"]})
+            yield from projected["aftersales" if columns == batch_aftersale.AFTERSALE_COLUMNS else name]
+
+        def fake_spreadsheet(wiki, *_credentials):
+            return "orders-doc" if wiki.startswith("EGDF") else "logs-doc"
+
+        shipment_diagnostics = {"rows_read": 9, "columns_read": 2,
+                                "po_mapping_count": 7, "requests": 6}
+        with (patch.object(feishu, "get_tenant_token", return_value="tenant"),
+              patch.object(batch_aftersale, "_spreadsheet_from_wiki", side_effect=fake_spreadsheet),
+              patch.object(feishu, "_sheets_of", side_effect=lambda _token, doc: order_sheets if doc == "orders-doc" else log_sheets),
+              patch.object(batch_aftersale, "_iter_projected_rows", side_effect=fake_rows),
+              patch.object(batch_aftersale, "_shipment_po_map",
+                           side_effect=lambda _app, _secret, target: (target.update(shipment_diagnostics) or {"R1": "PO1"}))):
+            result = batch_aftersale._build_live_snapshot("id", "secret")
+
+        diagnostics = result["diagnostics"]
+        self.assertEqual(diagnostics["tables"]["orders"]["parseable_date_rows"], 1)
+        self.assertEqual(diagnostics["tables"]["logs"]["parseable_date_rows"], 1)
+        self.assertEqual(diagnostics["tables"]["aftersales"]["parseable_date_rows"], 1)
+        self.assertEqual(diagnostics["order_log_ref_intersection_count"], 1)
+        self.assertEqual(diagnostics["shipment"]["rows_read"], 9)
+        self.assertEqual(diagnostics["shipment"]["columns_read"], 2)
+        self.assertEqual(diagnostics["shipment"]["po_mapping_count"], 7)
+        self.assertNotIn("O1", repr(diagnostics))
+
+    def test_background_refresh_is_single_flight_and_writes_atomic_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entered, release = threading.Event(), threading.Event()
+            sample = {"generated_at": "2026-12-14T18:00:00+08:00", "diagnostics": {"rows": 1},
+                      "views": {"default": {"ok": True, "summary": {"batches": 1},
+                                              "batches": [], "events": []},
+                                "estimate": {"ok": True, "summary": {"batches": 1, "estimate": True},
+                                              "batches": [], "events": []}}}
+
+            def fake_build(_app_id, _secret):
+                entered.set()
+                release.wait(2)
+                return sample
+
+            with patch.object(batch_aftersale, "_build_live_snapshot", side_effect=fake_build):
+                self.assertEqual(batch_aftersale.read_refresh_status(tmp)["state"], "idle")
+                first = batch_aftersale.start_refresh(tmp, "synthetic-app", "synthetic-secret")
+                self.assertEqual(first["state"], "running")
+                self.assertTrue(entered.wait(1))
+                second = batch_aftersale.start_refresh(tmp, "synthetic-app", "synthetic-secret")
+                self.assertEqual(second["state"], "running")
+                self.assertEqual(second["job_id"], first["job_id"])
+                release.set()
+                for _ in range(100):
+                    status = batch_aftersale.read_refresh_status(tmp)
+                    if status["state"] != "running":
+                        break
+                    time.sleep(0.01)
+
+            self.assertEqual(status["state"], "succeeded")
+            self.assertEqual(batch_aftersale.read_saved_result(tmp)["summary"]["batches"], 1)
+            self.assertEqual(batch_aftersale.read_saved_result(tmp, estimate=True)["summary"]["estimate"], True)
+            stored = json.loads((Path(tmp) / batch_aftersale.RESULT_FILENAME).read_text(encoding="utf-8"))
+            self.assertEqual(stored["diagnostics"], {"rows": 1})
+
+    def test_background_refresh_reports_original_error(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(batch_aftersale, "_build_live_snapshot", side_effect=feishu.FeishuError("code=90221 oversized")):
+            batch_aftersale.start_refresh(tmp, "synthetic-app", "synthetic-secret")
+            for _ in range(100):
+                status = batch_aftersale.read_refresh_status(tmp)
+                if status["state"] == "failed":
+                    break
+                time.sleep(0.01)
+        self.assertEqual(status["state"], "failed")
+        self.assertEqual(status["error"], "code=90221 oversized")
 
 
 if __name__ == "__main__":
