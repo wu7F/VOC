@@ -79,7 +79,7 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual((row["po"], row["receiving_code"], row["product_sku"]),
                          ("PO-1", "R1", "SKU-1"))
         self.assertEqual(row["po_sku_count"], 1)
-        self.assertEqual(row["inbound_qty"], 5)
+        self.assertIsNone(row["inbound_qty"])
         self.assertEqual(row["shipped_qty"], 3)
         self.assertEqual(row["rate"], 1 / 3)
 
@@ -329,9 +329,12 @@ class BatchAftersaleTests(unittest.TestCase):
         shipment_diagnostics = {"rows_read": 9, "columns_read": 4,
                                 "po_mapping_count": 7, "requests": 9,
                                 "shipment_po_count": 1, "po_sku_count": 1,
-                                "quantity_anomaly_rows": 0}
+                                "quantity_anomaly_rows": 0,
+                                "ak_with_po_empty_row_count": 0,
+                                "ak_multiple_po_count": 0}
         shipment_data = {"receipt_to_po": {"R1": "PO1", "R2": "PO1"},
-                         "po_sku_qty": {("PO1", "sku1"): 8},
+                         "po_receipt_sku_qty": {("PO1", "R1", "sku1"): 8,
+                                                 ("PO1", "R2", "sku1"): 13},
                          "shipment_pos": {"PO1"},
                          "po_sku_keys": {("PO1", "sku1")}}
         with (patch.object(feishu, "get_tenant_token", return_value="tenant"),
@@ -365,9 +368,11 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual(diagnostics["shipment"]["po_mapping_count"], 7)
         self.assertEqual(diagnostics["shipment"]["shipment_po_count"], 1)
         self.assertEqual(diagnostics["shipment"]["sku_match_count"], 1)
-        self.assertEqual(diagnostics["shipment"]["multi_receipt_po_sku_count"], 1)
-        self.assertEqual(result["views"]["default"]["batches"][0]["inbound_qty"], 8)
-        self.assertEqual(result["views"]["default"]["batches"][0]["inbound_qty_scope"], "PO 合计")
+        quantities_by_receipt = {row["receiving_code"]: row["inbound_qty"]
+                                 for row in result["views"]["default"]["batches"]}
+        self.assertEqual(quantities_by_receipt, {"R1": 8, "R2": 13})
+        self.assertTrue(all("inbound_qty_scope" not in row
+                            for row in result["views"]["default"]["batches"]))
         self.assertEqual(diagnostics["logs"]["application_code_counts"], {"订单签出": 2})
         self.assertNotIn("O1", repr(diagnostics))
         self.assertEqual(result["views"]["default"]["batches"][0]["product_sku"], "SKU1")
@@ -395,11 +400,13 @@ class BatchAftersaleTests(unittest.TestCase):
     def test_shipment_data_reads_b_c_e_and_ak_with_po_fill_down_and_counts_bad_qty(self):
         from urllib.parse import urlparse
         sheet = {"sheet_id": "Ship", "title": "shipment",
-                 "grid_properties": {"row_count": 5, "column_count": 37}}
+                 "grid_properties": {"row_count": 8, "column_count": 37}}
         ranges = {
-            "Ship!B1:C5": [["SKU", "PO#"], ["S1", "PO-1"], ["S1", ""], ["S2", ""], ["NO-PO", "PO-2"]],
-            "Ship!E1:E5": [["数量"], ["10"], ["5"], ["bad"], ["4"]],
-            "Ship!AK1:AK5": [["入库单号"], ["R11111111"], ["R22222222"], [""], ["R33333333"]],
+            "Ship!B1:C8": [["SKU", "PO#"], ["S0", ""], ["S1", "PO-1"], ["S1", ""],
+                           ["S2", ""], ["NO-PO", "PO-2"], ["S3", "PO-3"], ["S4", ""]],
+            "Ship!E1:E8": [["数量"], ["7"], ["10"], ["5"], ["bad"], ["4"], ["2"], ["1"]],
+            "Ship!AK1:AK8": [["入库单号"], ["R66666666"], ["R11111111"], ["R22222222"],
+                             ["R44444444"], ["R33333333"], ["R33333333"], ["R55555555"]],
         }
 
         def fake_get(url, *, headers):
@@ -415,12 +422,23 @@ class BatchAftersaleTests(unittest.TestCase):
             diagnostics = {}
             result = batch_aftersale._shipment_data("id", "secret", diagnostics)
 
-        self.assertEqual(result["shipment_pos"], {"PO-1", "PO-2"})
-        self.assertEqual(result["po_sku_qty"], {("PO-1", "s1"): 15.0, ("PO-2", "no-po"): 4.0})
-        self.assertEqual(result["receipt_to_po"], {"R11111111": "PO-1", "R22222222": "PO-1", "R33333333": "PO-2"})
-        self.assertEqual(diagnostics["shipment_po_count"], 2)
-        self.assertEqual(diagnostics["po_sku_count"], 3)
-        self.assertEqual(diagnostics["quantity_anomaly_rows"], 1)
+        self.assertEqual(result["shipment_pos"], {"PO-1", "PO-2", "PO-3"})
+        self.assertEqual(result["po_receipt_sku_qty"], {
+            ("PO-1", "R11111111", "s1"): 10.0,
+            ("PO-1", "R22222222", "s1"): 5.0,
+            ("PO-2", "R33333333", "no-po"): 4.0,
+            ("PO-3", "R33333333", "s3"): 2.0,
+            ("PO-3", "R55555555", "s4"): 1.0,
+        })
+        self.assertEqual(result["receipt_to_po"], {"R11111111": "PO-1", "R22222222": "PO-1",
+                                                    "R33333333": "PO-3", "R44444444": "PO-1",
+                                                    "R55555555": "PO-3"})
+        self.assertEqual(diagnostics["shipment_po_count"], 3)
+        self.assertEqual(diagnostics["po_sku_count"], 5)
+        self.assertEqual(diagnostics["quantity_anomaly_rows"], 2)
+        self.assertEqual(diagnostics["ak_with_po_empty_row_count"], 1)
+        self.assertEqual(diagnostics["ak_multiple_po_count"], 1)
+        self.assertNotIn("multi_receipt_po_sku_count", diagnostics)
 
     def test_sku_dashboard_filters_to_shipment_pos_and_reports_before_after(self):
         orders = [
@@ -437,12 +455,38 @@ class BatchAftersaleTests(unittest.TestCase):
         ]
         result = build_sku_dashboard(orders, logs, aftersales, {"R1": "PO-1", "R2": "PO-2"},
                                      shipment_pos={"PO-1"},
-                                     po_sku_inbound_qty={("PO-1", "s1"): 12})
+                                     po_receipt_sku_inbound_qty={("PO-1", "R1", "s1"): 12})
         self.assertEqual([row["po"] for row in result["batches"]], ["PO-1"])
+        self.assertEqual(result["batches"][0]["inbound_qty"], 12)
         self.assertEqual(result["summary_before_po_filter"]["uniquely_attributed"], 2)
         self.assertEqual(result["summary_after_po_filter"]["uniquely_attributed"], 1)
         self.assertEqual(result["filtered_out_aftersales"], 1)
         self.assertEqual(result["summary"]["batches"], 1)
+
+    def test_sku_dashboard_uses_own_receipt_quantity_for_same_po_and_sku(self):
+        orders = [
+            {"订单号": "O1", "warehouse_order_code": "W1", "销售SKU": "S1", "数据日期": "2026-08-02"},
+            {"订单号": "O2", "warehouse_order_code": "W2", "销售SKU": "S1", "数据日期": "2026-08-02"},
+            {"订单号": "O3", "warehouse_order_code": "W3", "销售SKU": "S1", "数据日期": "2026-08-02"},
+        ]
+        logs = [
+            {"application_code": "订单签出", "ref_no": "W1", "receiving_code": "R11111111",
+             "product_barcode": "S1", "ibl_quantity_change": "-2", "数据日期": "2026-08-02"},
+            {"application_code": "订单签出", "ref_no": "W2", "receiving_code": "R22222222",
+             "product_barcode": "S1", "ibl_quantity_change": "-3", "数据日期": "2026-08-02"},
+            {"application_code": "订单签出", "ref_no": "W3", "receiving_code": "R33333333",
+             "product_barcode": "S1", "ibl_quantity_change": "-1", "数据日期": "2026-08-02"},
+        ]
+        result = build_sku_dashboard(
+            orders, logs, [], {"R11111111": "PO-1", "R22222222": "PO-1",
+                               "R33333333": "PO-1"},
+            po_receipt_sku_inbound_qty={
+                ("PO-1", "R11111111", "s1"): 11,
+                ("PO-1", "R22222222", "s1"): 22,
+            },
+            shipment_pos={"PO-1"})
+        quantities = {row["receiving_code"]: row["inbound_qty"] for row in result["batches"]}
+        self.assertEqual(quantities, {"R11111111": 11, "R22222222": 22, "R33333333": None})
 
     def test_bitable_aftersale_reader_validates_order_field_and_drops_other_fields(self):
         from server import bitable_board

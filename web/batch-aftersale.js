@@ -20,7 +20,7 @@
     return `${flag} ${esc(b.po)} <button type="button" class="sku-toggle" data-po="${esc(b.po)}" aria-expanded="${expandedPo === b.po}">${num(b.po_sku_count)} SKU</button>`;
   }
   function rowHtml(b) {
-    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : `${num(b.inbound_qty)}${b.inbound_qty_scope ? ` <small class="status">${esc(b.inbound_qty_scope)}</small>` : ''}`}</td><td>${num(b.shipped_qty)}</td><td>${num(view.aftersaleCount(b))}${b.pending_count ? ` <span class="badge estimate">另有 ${num(b.pending_count)} 待分摊</span>` : ''}${b.pending_estimate ? ` <span class="badge estimate">估算 ${num(b.pending_estimate)}</span>` : ''}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`;
+    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(b.shipped_qty)}</td><td>${num(view.aftersaleCount(b))}${b.pending_count ? ` <span class="badge estimate">另有 ${num(b.pending_count)} 待分摊</span>` : ''}${b.pending_estimate ? ` <span class="badge estimate">估算 ${num(b.pending_estimate)}</span>` : ''}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`;
   }
   function poSkuDetailsHtml(po) {
     const skuRows = view.rowsForPo(data.batches, po);
