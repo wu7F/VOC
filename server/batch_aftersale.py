@@ -608,6 +608,8 @@ def _shipment_data(app_id: str, app_secret: str, diagnostics: dict | None = None
     token = feishu.get_tenant_token(app_id, app_secret)
     receipt_to_po: dict[str, str] = {}
     po_receipt_sku_qty = defaultdict(float)
+    po_sku_qty = defaultdict(float)
+    po_inbound_qty = defaultdict(float)
     receipt_to_pos = defaultdict(set)
     shipment_pos, po_sku_keys = set(), set()
     quantity_anomaly_rows = ak_with_po_empty_row_count = rows_read = requests = 0
@@ -655,6 +657,15 @@ def _shipment_data(app_id: str, app_secret: str, diagnostics: dict | None = None
                 if po and receipt_match:
                     receipt_code = receipt_match.group(0)
                     receipt_to_po[receipt_code] = po
+                parsed_qty = None
+                if po and qty_text:
+                    try:
+                        candidate_qty = float(qty_text.replace(",", ""))
+                        if math.isfinite(candidate_qty) and candidate_qty >= 0:
+                            parsed_qty = candidate_qty
+                            po_inbound_qty[po] += candidate_qty
+                    except (ValueError, AttributeError):
+                        pass
                 if not sku:
                     if qty_text:
                         sheet_anomalies += 1
@@ -664,20 +675,18 @@ def _shipment_data(app_id: str, app_secret: str, diagnostics: dict | None = None
                     sheet_anomalies += 1
                     continue
                 po_sku_keys.add((po, sku.casefold()))
-                try:
-                    qty = float(qty_text.replace(",", ""))
-                    if not math.isfinite(qty) or qty < 0:
-                        raise ValueError("invalid quantity")
-                except (ValueError, AttributeError):
+                if parsed_qty is None:
                     sheet_anomalies += 1
                     continue
+                po_sku_qty[(po, sku.casefold())] += parsed_qty
                 if receipt_match:
-                    po_receipt_sku_qty[(po, receipt_match.group(0), sku.casefold())] += qty
+                    po_receipt_sku_qty[(po, receipt_match.group(0), sku.casefold())] += parsed_qty
         rows_read += sheet_rows
         requests += stats.get("requests", 0)
         quantity_anomaly_rows += sheet_anomalies
     ak_multiple_po_count = sum(len(pos) > 1 for pos in receipt_to_pos.values())
     result = {"receipt_to_po": receipt_to_po, "po_receipt_sku_qty": dict(po_receipt_sku_qty),
+              "po_sku_qty": dict(po_sku_qty), "po_inbound_qty": dict(po_inbound_qty),
               "shipment_pos": shipment_pos, "po_sku_keys": po_sku_keys,
               "ak_with_po_empty_row_count": ak_with_po_empty_row_count,
               "ak_multiple_po_count": ak_multiple_po_count}
@@ -823,6 +832,8 @@ def build_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict]
 def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict],
                         po_by_receipt: dict[str, str], *, estimate: bool = False,
                         po_receipt_sku_inbound_qty: dict[tuple[str, str, str], float] | None = None,
+                        po_sku_inbound_qty: dict[tuple[str, str], float] | None = None,
+                        po_inbound_qty: dict[str, float] | None = None,
                         shipment_pos: set[str] | None = None) -> dict:
     """Aggregate at PO + receiving code + SKU using the Eccang -> ref_no chain."""
     order_to_woc = defaultdict(set)
@@ -929,6 +940,10 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             "po_status": "待确认" if po in SPECIAL_POS else ("已对应" if po else "未对应"),
             "product_sku": sku,
             "inbound_qty": inbound_qty,
+            "po_sku_inbound_qty": (po_sku_inbound_qty.get((po, sku.casefold()))
+                                   if po_sku_inbound_qty is not None else None),
+            "po_inbound_total_qty": (po_inbound_qty.get(po)
+                                     if po_inbound_qty is not None else None),
             "shipped_qty": agg["shipped_qty"], "attributed": agg["attributed"],
             "pending_count": agg["pending_count"],
             "pending_estimate": agg["estimate_count"] if estimate else 0,
@@ -1138,6 +1153,8 @@ def _build_live_snapshot(app_id: str, app_secret: str,
                                     progress=progress)
     po_by_receipt = shipment_data["receipt_to_po"]
     po_receipt_sku_inbound_qty = shipment_data["po_receipt_sku_qty"]
+    po_sku_inbound_qty = shipment_data["po_sku_qty"]
+    po_inbound_qty = shipment_data["po_inbound_qty"]
     shipment_pos = shipment_data["shipment_pos"]
     diagnostics["shipment"] = shipment_diagnostics
 
@@ -1166,12 +1183,16 @@ def _build_live_snapshot(app_id: str, app_secret: str,
     default_view = build_sku_dashboard(source_rows["orders"], source_rows["logs"],
                                        aftersale_rows, po_by_receipt,
                                        po_receipt_sku_inbound_qty=po_receipt_sku_inbound_qty,
+                                       po_sku_inbound_qty=po_sku_inbound_qty,
+                                       po_inbound_qty=po_inbound_qty,
                                        shipment_pos=shipment_pos)
     if progress is not None:
         progress.check_deadline()
     estimated_view = build_sku_dashboard(source_rows["orders"], source_rows["logs"],
                                          aftersale_rows, po_by_receipt, estimate=True,
                                          po_receipt_sku_inbound_qty=po_receipt_sku_inbound_qty,
+                                         po_sku_inbound_qty=po_sku_inbound_qty,
+                                         po_inbound_qty=po_inbound_qty,
                                          shipment_pos=shipment_pos)
     if progress is not None:
         progress.check_deadline()

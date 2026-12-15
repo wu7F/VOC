@@ -335,6 +335,8 @@ class BatchAftersaleTests(unittest.TestCase):
         shipment_data = {"receipt_to_po": {"R1": "PO1", "R2": "PO1"},
                          "po_receipt_sku_qty": {("PO1", "R1", "sku1"): 8,
                                                  ("PO1", "R2", "sku1"): 13},
+                         "po_sku_qty": {("PO1", "sku1"): 21},
+                         "po_inbound_qty": {"PO1": 21},
                          "shipment_pos": {"PO1"},
                          "po_sku_keys": {("PO1", "sku1")}}
         with (patch.object(feishu, "get_tenant_token", return_value="tenant"),
@@ -371,6 +373,8 @@ class BatchAftersaleTests(unittest.TestCase):
         quantities_by_receipt = {row["receiving_code"]: row["inbound_qty"]
                                  for row in result["views"]["default"]["batches"]}
         self.assertEqual(quantities_by_receipt, {"R1": 8, "R2": 13})
+        self.assertTrue(all(row["po_sku_inbound_qty"] == 21 and row["po_inbound_total_qty"] == 21
+                            for row in result["views"]["default"]["batches"]))
         self.assertTrue(all("inbound_qty_scope" not in row
                             for row in result["views"]["default"]["batches"]))
         self.assertEqual(diagnostics["logs"]["application_code_counts"], {"订单签出": 2})
@@ -400,13 +404,13 @@ class BatchAftersaleTests(unittest.TestCase):
     def test_shipment_data_reads_b_c_e_and_ak_with_po_fill_down_and_counts_bad_qty(self):
         from urllib.parse import urlparse
         sheet = {"sheet_id": "Ship", "title": "shipment",
-                 "grid_properties": {"row_count": 8, "column_count": 37}}
+                 "grid_properties": {"row_count": 9, "column_count": 37}}
         ranges = {
-            "Ship!B1:C8": [["SKU", "PO#"], ["S0", ""], ["S1", "PO-1"], ["S1", ""],
-                           ["S2", ""], ["NO-PO", "PO-2"], ["S3", "PO-3"], ["S4", ""]],
-            "Ship!E1:E8": [["数量"], ["7"], ["10"], ["5"], ["bad"], ["4"], ["2"], ["1"]],
-            "Ship!AK1:AK8": [["入库单号"], ["R66666666"], ["R11111111"], ["R22222222"],
-                             ["R44444444"], ["R33333333"], ["R33333333"], ["R55555555"]],
+            "Ship!B1:C9": [["SKU", "PO#"], ["S0", ""], ["S1", "PO-1"], ["S1", ""],
+                           ["S2", ""], ["NO-PO", "PO-2"], ["S3", "PO-3"], ["S4", ""], ["", "PO-1"]],
+            "Ship!E1:E9": [["数量"], ["7"], ["10"], ["5"], ["bad"], ["4"], ["2"], ["1"], ["6"]],
+            "Ship!AK1:AK9": [["入库单号"], ["R66666666"], ["R11111111"], ["R22222222"],
+                             ["R44444444"], ["R33333333"], ["R33333333"], ["R55555555"], [""]],
         }
 
         def fake_get(url, *, headers):
@@ -430,12 +434,19 @@ class BatchAftersaleTests(unittest.TestCase):
             ("PO-3", "R33333333", "s3"): 2.0,
             ("PO-3", "R55555555", "s4"): 1.0,
         })
+        self.assertEqual(result["po_sku_qty"], {
+            ("PO-1", "s1"): 15.0,
+            ("PO-2", "no-po"): 4.0,
+            ("PO-3", "s3"): 2.0,
+            ("PO-3", "s4"): 1.0,
+        })
+        self.assertEqual(result["po_inbound_qty"], {"PO-1": 21.0, "PO-2": 4.0, "PO-3": 3.0})
         self.assertEqual(result["receipt_to_po"], {"R11111111": "PO-1", "R22222222": "PO-1",
                                                     "R33333333": "PO-3", "R44444444": "PO-1",
                                                     "R55555555": "PO-3"})
         self.assertEqual(diagnostics["shipment_po_count"], 3)
         self.assertEqual(diagnostics["po_sku_count"], 5)
-        self.assertEqual(diagnostics["quantity_anomaly_rows"], 2)
+        self.assertEqual(diagnostics["quantity_anomaly_rows"], 3)
         self.assertEqual(diagnostics["ak_with_po_empty_row_count"], 1)
         self.assertEqual(diagnostics["ak_multiple_po_count"], 1)
         self.assertNotIn("multi_receipt_po_sku_count", diagnostics)
