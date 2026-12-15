@@ -307,23 +307,33 @@ class BatchAftersaleTests(unittest.TestCase):
         ]
         projected = {
             "orders": [{"订单号": "O1", "warehouse_order_code": "WOC1", "数据日期": "2026-08-01"}],
-            "logs": [{"ref_no": "WOC1", "receiving_code": "R1", "application_code": "订单签出",
-                      "ibl_quantity_change": "-1", "product_barcode": "SKU1", "数据日期": "2026-08-01"}],
+            "logs": [
+                {"ref_no": "WOC1", "receiving_code": "R1", "application_code": "订单签出",
+                 "ibl_quantity_change": "-1", "product_barcode": "SKU1", "数据日期": "2026-08-01"},
+                {"ref_no": "WOC1", "receiving_code": "R2", "application_code": "订单签出",
+                 "ibl_quantity_change": "-2", "product_barcode": "SKU1", "数据日期": "2026-08-01"},
+            ],
         }
 
         def fake_rows(_token, _spreadsheet, sheet, columns, _date_keys, stats, **_kwargs):
-            stats.update({"rows_read": 1, "parseable_date_rows": 1,
+            name = "orders" if columns == batch_aftersale.ORDER_COLUMNS else "logs"
+            stats.update({"rows_read": len(projected[name]), "parseable_date_rows": len(projected[name]),
                           "requests": 1, "grid_rows_scanned": 2,
                           "grid_rows": sheet["grid_properties"]["row_count"],
                           "grid_columns": sheet["grid_properties"]["column_count"]})
-            name = "orders" if columns == batch_aftersale.ORDER_COLUMNS else "logs"
             yield from projected[name]
 
         def fake_spreadsheet(wiki, *_credentials):
             return "orders-doc" if wiki.startswith("EGDF") else "logs-doc"
 
-        shipment_diagnostics = {"rows_read": 9, "columns_read": 2,
-                                "po_mapping_count": 7, "requests": 6}
+        shipment_diagnostics = {"rows_read": 9, "columns_read": 4,
+                                "po_mapping_count": 7, "requests": 9,
+                                "shipment_po_count": 1, "po_sku_count": 1,
+                                "quantity_anomaly_rows": 0}
+        shipment_data = {"receipt_to_po": {"R1": "PO1", "R2": "PO1"},
+                         "po_sku_qty": {("PO1", "sku1"): 8},
+                         "shipment_pos": {"PO1"},
+                         "po_sku_keys": {("PO1", "sku1")}}
         with (patch.object(feishu, "get_tenant_token", return_value="tenant"),
               patch.object(batch_aftersale, "_spreadsheet_from_wiki", side_effect=fake_spreadsheet),
               patch.object(feishu, "_sheets_of", side_effect=lambda _token, doc: order_sheets if doc == "orders-doc" else log_sheets),
@@ -335,13 +345,13 @@ class BatchAftersaleTests(unittest.TestCase):
                                {"records_read": 1, "order_number_rows": 1, "distinct_order_numbers": 1,
                                 "parseable_date_rows": 1, "sample_shapes": [{"length": 2, "prefix_pattern": "AA"}],
                                 "order_numbers": {"O1"}})),
-              patch.object(batch_aftersale, "_shipment_po_map",
-                           side_effect=lambda _app, _secret, target, **_kwargs: (target.update(shipment_diagnostics) or {"R1": "PO1"}))):
+              patch.object(batch_aftersale, "_shipment_data",
+                           side_effect=lambda _app, _secret, target, **_kwargs: (target.update(shipment_diagnostics) or shipment_data))):
             result = batch_aftersale._build_live_snapshot("id", "secret")
 
         diagnostics = result["diagnostics"]
         self.assertEqual(diagnostics["tables"]["orders"]["parseable_date_rows"], 1)
-        self.assertEqual(diagnostics["tables"]["logs"]["parseable_date_rows"], 1)
+        self.assertEqual(diagnostics["tables"]["logs"]["parseable_date_rows"], 2)
         self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["parseable_date_rows"], 1)
         self.assertEqual(diagnostics["order_log_ref_intersection_count"], 0)
         self.assertEqual(diagnostics["warehouse_order_code_log_ref_intersection_count"], 1)
@@ -351,9 +361,14 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["intersection_eccang_order_numbers"], 1)
         self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["intersection_via_eccang_to_log_ref_no"], 1)
         self.assertEqual(diagnostics["shipment"]["rows_read"], 9)
-        self.assertEqual(diagnostics["shipment"]["columns_read"], 2)
+        self.assertEqual(diagnostics["shipment"]["columns_read"], 4)
         self.assertEqual(diagnostics["shipment"]["po_mapping_count"], 7)
-        self.assertEqual(diagnostics["logs"]["application_code_counts"], {"订单签出": 1})
+        self.assertEqual(diagnostics["shipment"]["shipment_po_count"], 1)
+        self.assertEqual(diagnostics["shipment"]["sku_match_count"], 1)
+        self.assertEqual(diagnostics["shipment"]["multi_receipt_po_sku_count"], 1)
+        self.assertEqual(result["views"]["default"]["batches"][0]["inbound_qty"], 8)
+        self.assertEqual(result["views"]["default"]["batches"][0]["inbound_qty_scope"], "PO 合计")
+        self.assertEqual(diagnostics["logs"]["application_code_counts"], {"订单签出": 2})
         self.assertNotIn("O1", repr(diagnostics))
         self.assertEqual(result["views"]["default"]["batches"][0]["product_sku"], "SKU1")
         json.dumps(result)
@@ -376,6 +391,58 @@ class BatchAftersaleTests(unittest.TestCase):
         with (patch.object(batch_aftersale, "_sheet_header", return_value={"订单号", "售后日期"}),
               self.assertRaisesRegex(feishu.FeishuError, "warehouse_order_code")):
             batch_aftersale._find_orders_sheet("tenant", "orders-doc", sheets)
+
+    def test_shipment_data_reads_b_c_e_and_ak_with_po_fill_down_and_counts_bad_qty(self):
+        from urllib.parse import urlparse
+        sheet = {"sheet_id": "Ship", "title": "shipment",
+                 "grid_properties": {"row_count": 5, "column_count": 37}}
+        ranges = {
+            "Ship!B1:C5": [["SKU", "PO#"], ["S1", "PO-1"], ["S1", ""], ["S2", ""], ["NO-PO", "PO-2"]],
+            "Ship!E1:E5": [["数量"], ["10"], ["5"], ["bad"], ["4"]],
+            "Ship!AK1:AK5": [["入库单号"], ["R11111111"], ["R22222222"], [""], ["R33333333"]],
+        }
+
+        def fake_get(url, *, headers):
+            range_name = unquote(urlparse(url).path.split("/values/")[1])
+            return {"data": {"revision": 1, "valueRange": {"values": ranges[range_name]}}}
+
+        with (patch.object(batch_aftersale, "SHIPMENT_SHEETS", ("https://x/sheets/doc?sheet=Ship",)),
+              patch.object(feishu, "get_tenant_token", return_value="token"),
+              patch.object(feishu, "parse_feishu_url", return_value={"token": "doc", "sheet_id": "Ship"}),
+              patch.object(feishu, "_sheets_of", return_value=[sheet]),
+              patch.object(feishu, "_http_json", side_effect=fake_get),
+              patch.object(batch_aftersale, "REQUEST_INTERVAL_SECONDS", 0)):
+            diagnostics = {}
+            result = batch_aftersale._shipment_data("id", "secret", diagnostics)
+
+        self.assertEqual(result["shipment_pos"], {"PO-1", "PO-2"})
+        self.assertEqual(result["po_sku_qty"], {("PO-1", "s1"): 15.0, ("PO-2", "no-po"): 4.0})
+        self.assertEqual(result["receipt_to_po"], {"R11111111": "PO-1", "R22222222": "PO-1", "R33333333": "PO-2"})
+        self.assertEqual(diagnostics["shipment_po_count"], 2)
+        self.assertEqual(diagnostics["po_sku_count"], 3)
+        self.assertEqual(diagnostics["quantity_anomaly_rows"], 1)
+
+    def test_sku_dashboard_filters_to_shipment_pos_and_reports_before_after(self):
+        orders = [
+            {"订单号": "O1", "warehouse_order_code": "W1", "销售SKU": "S1", "数据日期": "2026-08-02"},
+            {"订单号": "O2", "warehouse_order_code": "W2", "销售SKU": "S2", "数据日期": "2026-08-02"},
+        ]
+        logs = [
+            {"application_code": "订单签出", "ref_no": "W1", "receiving_code": "R1", "product_barcode": "S1", "ibl_quantity_change": "-2", "数据日期": "2026-08-02"},
+            {"application_code": "订单签出", "ref_no": "W2", "receiving_code": "R2", "product_barcode": "S2", "ibl_quantity_change": "-3", "数据日期": "2026-08-02"},
+        ]
+        aftersales = [
+            {"订单号": "O1", "售后日期": "2026-08-03", "SKU": "S1"},
+            {"订单号": "O2", "售后日期": "2026-08-03", "SKU": "S2"},
+        ]
+        result = build_sku_dashboard(orders, logs, aftersales, {"R1": "PO-1", "R2": "PO-2"},
+                                     shipment_pos={"PO-1"},
+                                     po_sku_inbound_qty={("PO-1", "s1"): 12})
+        self.assertEqual([row["po"] for row in result["batches"]], ["PO-1"])
+        self.assertEqual(result["summary_before_po_filter"]["uniquely_attributed"], 2)
+        self.assertEqual(result["summary_after_po_filter"]["uniquely_attributed"], 1)
+        self.assertEqual(result["filtered_out_aftersales"], 1)
+        self.assertEqual(result["summary"]["batches"], 1)
 
     def test_bitable_aftersale_reader_validates_order_field_and_drops_other_fields(self):
         from server import bitable_board

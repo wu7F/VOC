@@ -23,9 +23,18 @@
   }
 
   function rowsForPo(rows, po) {
-    return rows.filter(row => row.po === po)
-      .slice()
-      .sort((a, b) => String(a.product_sku || '').localeCompare(String(b.product_sku || ''), 'zh-CN'));
+    const bySku = new Map();
+    for (const row of rows) {
+      if (row.po !== po) continue;
+      const sku = String(row.product_sku || '');
+      const item = bySku.get(sku) || {...row, shipped_qty: 0, attributed: 0, pending_estimate: 0};
+      item.shipped_qty += Number(row.shipped_qty) || 0;
+      item.attributed += Number(row.attributed) || 0;
+      item.pending_estimate += Number(row.pending_estimate) || 0;
+      item.rate = item.shipped_qty > 0 ? aftersaleCount(item) / item.shipped_qty : null;
+      bySku.set(sku, item);
+    }
+    return [...bySku.values()].sort((a, b) => String(a.product_sku || '').localeCompare(String(b.product_sku || ''), 'zh-CN'));
   }
 
   const api = {sortAfterSaleRows, rowsForPo, aftersaleCount};

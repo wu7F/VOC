@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import re
 import tempfile
@@ -487,6 +488,72 @@ def _iter_sheet_column_pair_chunks(token: str, spreadsheet_token: str, sheet: di
         yield start, end, chunk
 
 
+def _iter_shipment_detail_chunks(token: str, spreadsheet_token: str, sheet: dict,
+                                 stats: dict | None = None,
+                                 progress: _RefreshProgress | None = None,
+                                 progress_label: str = "出货表"):
+    """Read aligned B:C, E and AK ranges: SKU, PO, quantity and receipt code."""
+    props = sheet.get("grid_properties") or {}
+    row_count, column_count = props.get("row_count"), props.get("column_count")
+    if type(row_count) is not int or row_count < 1 or type(column_count) is not int or column_count < 37:
+        raise feishu.FeishuError("出货表网格不包含 B、C、E 和 AK 列。")
+    revision = None
+    seen_data = False
+    sheet_id = sheet.get("sheet_id") or ""
+    groups = ((2, 3), (5,), (37,))
+    if stats is not None:
+        stats.update({"requests": 0, "grid_rows": row_count, "grid_columns": column_count,
+                      "columns_read": 4, "grid_rows_scanned": 0})
+    total_blocks = (row_count + READ_CHUNK_ROWS - 1) // READ_CHUNK_ROWS
+    for block_index, start in enumerate(range(1, row_count + 1, READ_CHUNK_ROWS), 1):
+        end = min(start + READ_CHUNK_ROWS - 1, row_count)
+        expected = end - start + 1
+        columns = []
+        for group in groups:
+            first, last = _column_name(group[0]), _column_name(group[-1])
+            range_name = f"{sheet_id}!{first}{start}:{last}{end}"
+            if progress is not None:
+                progress.set_step(f"{progress_label} {block_index}/{total_blocks} 块 · {first}:{last} 列")
+            _pace_value_request()
+            if progress is not None:
+                progress.check_deadline()
+            response = feishu._http_json(
+                "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=ToString"
+                "&dateTimeRenderOption=FormattedString" %
+                (feishu._OPEN, spreadsheet_token, quote(range_name, safe="")),
+                headers={"Authorization": "Bearer " + token})
+            if stats is not None:
+                stats["requests"] += 1
+            data = response.get("data") or {}
+            value_range = data.get("valueRange")
+            values = value_range.get("values", []) if isinstance(value_range, dict) else None
+            width = len(group)
+            if not isinstance(values, list) or len(values) > expected:
+                raise feishu.FeishuError(f"出货表分块读取范围不匹配：{range_name}")
+            current_revision = data.get("revision", value_range.get("revision"))
+            if current_revision is None:
+                raise feishu.FeishuError(f"出货表读取缺少版本号：{range_name}")
+            if revision is not None and current_revision != revision:
+                raise feishu.FeishuError("读取过程中出货表发生变化，请重试。")
+            revision = current_revision
+            normalized = []
+            for row in values:
+                if not isinstance(row, list) or len(row) > width:
+                    raise feishu.FeishuError(f"出货表分块列格式不匹配：{range_name}")
+                normalized.append(list(row) + [""] * (width - len(row)))
+            normalized.extend([[""] * width for _ in range(expected - len(normalized))])
+            columns.append(normalized)
+        chunk = [[columns[0][i][0], columns[0][i][1], columns[1][i][0], columns[2][i][0]]
+                 for i in range(expected)]
+        has_data = any(any(_text(cell) for cell in row) for row in chunk)
+        if seen_data and not has_data:
+            break
+        if stats is not None:
+            stats["grid_rows_scanned"] += expected
+        seen_data = seen_data or has_data
+        yield start, end, chunk
+
+
 def _iter_projected_rows(token: str, spreadsheet_token: str, sheet: dict,
                          columns: tuple[str, ...], date_keys: tuple[str, ...],
                          stats: dict, progress: _RefreshProgress | None = None,
@@ -535,69 +602,85 @@ def _rows_for_sheet(token: str, spreadsheet_token: str, sheet: dict) -> list[dic
     return rows
 
 
-def _shipment_po_map(app_id: str, app_secret: str, diagnostics: dict | None = None,
-                     progress: _RefreshProgress | None = None) -> dict[str, str]:
-    """分块读取出货表 C、AK 两列，处理后只保留 PO 与入库单号映射。"""
-    out: dict[str, str] = {}
-    if progress is not None:
-        progress.set_step("出货表 · 鉴权")
+def _shipment_data(app_id: str, app_secret: str, diagnostics: dict | None = None,
+                   progress: _RefreshProgress | None = None):
+    """Read PO+SKU quantities (B/C/E) and preserve the existing receipt→PO join (AK)."""
     token = feishu.get_tenant_token(app_id, app_secret)
-    shipment_stats = {"sheets": [], "rows_read": 0, "columns_read": 2, "requests": 0}
+    receipt_to_po: dict[str, str] = {}
+    po_sku_qty = defaultdict(float)
+    shipment_pos, po_sku_keys = set(), set()
+    quantity_anomaly_rows = rows_read = requests = 0
     started_all = time.perf_counter()
     for sheet_index, url in enumerate(SHIPMENT_SHEETS, 1):
-        sheet_started = time.perf_counter()
         if progress is not None:
             progress.set_step(f"出货表 {sheet_index}/{len(SHIPMENT_SHEETS)} · 读取表清单")
         info = feishu.parse_feishu_url(url)
         spreadsheet = info["token"]
         sheet_id = info.get("sheet_id") or ""
         sheet = _find_sheet(feishu._sheets_of(token, spreadsheet), sheet_id)
-        props = sheet.get("grid_properties") or {}
-        if type(props.get("column_count")) is not int or props["column_count"] < 37:
-            raise feishu.FeishuError("出货表没有包含 C 列和 AK 列。")
+        stats = {}
         current_po = ""
-        header_found = False
+        header_checked = False
         sheet_rows = 0
-        sheet_stats = {"requests": 0}
-        for _start, _end, chunk in _iter_sheet_column_pair_chunks(
-                token, spreadsheet, sheet, stats=sheet_stats, progress=progress,
+        sheet_anomalies = 0
+        for _start, _end, chunk in _iter_shipment_detail_chunks(
+                token, spreadsheet, sheet, stats=stats, progress=progress,
                 progress_label=f"出货表 {sheet_index}/{len(SHIPMENT_SHEETS)}"):
-            if not header_found:
-                header_index = next((i for i, row in enumerate(chunk[:30])
-                                     if ("PO#" in adapters.cell_text(row[0])
-                                         or adapters.cell_text(row[0]) == "PO")
-                                     and "入库单号" in adapters.cell_text(row[1])), None)
-                header_index = 0 if header_index is None else header_index
-                rows = chunk[header_index + 1:]
-                header_found = True
-            else:
-                rows = chunk
-            for row in rows:
-                if not any(_text(cell) for cell in row):
+            header_index = None
+            if not header_checked:
+                for i, row in enumerate(chunk[:30]):
+                    sku_header, po_header = adapters.cell_text(row[0]), adapters.cell_text(row[1])
+                    if "SKU" in sku_header.upper() and ("PO#" in po_header.upper() or po_header.upper() == "PO"):
+                        header_index = i
+                        break
+                header_checked = True
+            rows = chunk[(header_index + 1 if header_index is not None else 0):]
+            for sku_raw, po_raw, qty_raw, receipt_raw in rows:
+                sku, explicit_po = adapters.cell_text(sku_raw), adapters.cell_text(po_raw)
+                qty_text, receipt = adapters.cell_text(qty_raw), adapters.cell_text(receipt_raw)
+                if explicit_po:
+                    current_po = explicit_po
+                po = explicit_po or current_po
+                if not any((sku, explicit_po, qty_text, receipt)):
                     continue
                 sheet_rows += 1
-                po = adapters.cell_text(row[0] if row else "")
-                code = adapters.cell_text(row[1] if len(row) > 1 else "")
                 if po:
-                    current_po = po
-                match = re.search(r"R\d{8,}", code)
-                if current_po and match:
-                    out[match.group(0)] = current_po
-        shipment_stats["rows_read"] += sheet_rows
-        shipment_stats["requests"] += sheet_stats["requests"]
-        shipment_stats["sheets"].append({
-            "sheet_id": sheet_id, "rows_read": sheet_rows, "columns_read": 2,
-            "grid_columns": props.get("column_count", 0),
-            "grid_rows": props.get("row_count", 0),
-            "grid_rows_scanned": sheet_stats.get("grid_rows_scanned", 0),
-            "requests": sheet_stats["requests"],
-            "elapsed_seconds": round(time.perf_counter() - sheet_started, 3),
-        })
-    shipment_stats["elapsed_seconds"] = round(time.perf_counter() - started_all, 3)
-    shipment_stats["po_mapping_count"] = len(out)
+                    shipment_pos.add(po)
+                receipt_match = re.search(r"R\d{8,}", receipt)
+                if po and receipt_match:
+                    receipt_to_po[receipt_match.group(0)] = po
+                if not sku:
+                    if qty_text:
+                        sheet_anomalies += 1
+                    continue
+                if not po:
+                    # SKU rows before a PO heading cannot be assigned safely.
+                    sheet_anomalies += 1
+                    continue
+                key = (po, sku.casefold())
+                po_sku_keys.add(key)
+                try:
+                    qty = float(qty_text.replace(",", ""))
+                    if not math.isfinite(qty) or qty < 0:
+                        raise ValueError("invalid quantity")
+                except (ValueError, AttributeError):
+                    sheet_anomalies += 1
+                    continue
+                po_sku_qty[key] += qty
+        rows_read += sheet_rows
+        requests += stats.get("requests", 0)
+        quantity_anomaly_rows += sheet_anomalies
+    result = {"receipt_to_po": receipt_to_po, "po_sku_qty": dict(po_sku_qty),
+              "shipment_pos": shipment_pos, "po_sku_keys": po_sku_keys}
     if diagnostics is not None:
-        diagnostics.update(shipment_stats)
-    return out
+        diagnostics.update({"sheet_count": len(SHIPMENT_SHEETS), "rows_read": rows_read,
+                            "columns_read": 4, "requests": requests,
+                            "elapsed_seconds": round(time.perf_counter() - started_all, 3),
+                            "po_mapping_count": len(receipt_to_po),
+                            "shipment_po_count": len(shipment_pos),
+                            "po_sku_count": len(po_sku_keys),
+                            "quantity_anomaly_rows": quantity_anomaly_rows})
+    return result
 
 
 def _clean_row(row: dict, date_keys: tuple[str, ...]) -> dict:
@@ -727,7 +810,9 @@ def build_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict]
 
 
 def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict],
-                        po_by_receipt: dict[str, str], *, estimate: bool = False) -> dict:
+                        po_by_receipt: dict[str, str], *, estimate: bool = False,
+                        po_sku_inbound_qty: dict[tuple[str, str], float] | None = None,
+                        shipment_pos: set[str] | None = None) -> dict:
     """Aggregate at PO + receiving code + SKU using the Eccang -> ref_no chain."""
     order_to_woc = defaultdict(set)
     order_to_sales_skus = defaultdict(set)
@@ -777,7 +862,7 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
 
     # Restrict numerator candidates to SKU rows with actual outbound quantity.
     rows = {key: agg for key, agg in rows.items() if agg["shipped_qty"] > 0}
-    events, pending, unassigned, assigned = [], 0, 0, 0
+    events, event_candidates, pending, unassigned, assigned = [], [], 0, 0, 0
     for row in aftersales:
         order_no = _text(row.get("订单号"))
         event_date = _text(row.get("售后日期"))
@@ -822,15 +907,22 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             event["receiving_codes"] = []
             event["product_sku"] = ""
         events.append(event)
+        event_candidates.append(candidates)
 
     result_rows = []
     for (code, sku), agg in rows.items():
         po = _text(po_by_receipt.get(code))
+        po_sku_key = (po, sku.casefold())
+        inbound_match = po_sku_inbound_qty is not None and po_sku_key in po_sku_inbound_qty
         numerator = agg["attributed"] + (agg["estimate_count"] if estimate else 0)
+        inbound_qty = (po_sku_inbound_qty[po_sku_key] if inbound_match else None)
+        if po_sku_inbound_qty is None:
+            inbound_qty = agg["inbound_qty"] if agg["inbound_qty"] else None
         result_rows.append({"receiving_code": code, "po": po or "未对应",
             "po_status": "待确认" if po in SPECIAL_POS else ("已对应" if po else "未对应"),
             "product_sku": sku,
-            "inbound_qty": agg["inbound_qty"] if agg["inbound_qty"] else None,
+            "inbound_qty": inbound_qty,
+            "inbound_qty_scope": "PO 合计" if inbound_match else "",
             "shipped_qty": agg["shipped_qty"], "attributed": agg["attributed"],
             "pending_count": agg["pending_count"],
             "pending_estimate": agg["estimate_count"] if estimate else 0,
@@ -838,6 +930,35 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             "warehouse": next((x for x in agg["warehouses"] if x), "未注明"),
             "monthly": [{"month": m, "count": n} for m, n in sorted(agg["months"].items())],
             "pending_monthly": [{"month": m, "count": n} for m, n in sorted(agg["pending_monthly"].items())]})
+    summary_before = {"batches": len({r["receiving_code"] for r in result_rows}),
+        "uniquely_attributed": assigned, "pending_allocation": pending, "unassignable": unassigned}
+    receipts_by_po_sku = defaultdict(set)
+    for row in result_rows:
+        receipts_by_po_sku[(row["po"], row["product_sku"].casefold())].add(row["receiving_code"])
+        if len(receipts_by_po_sku[(row["po"], row["product_sku"].casefold())]) > 1:
+            row["inbound_qty_scope"] = "PO 合计"
+    if shipment_pos is not None:
+        rows_before_filter = result_rows
+        result_rows = [row for row in rows_before_filter if row["po"] in shipment_pos]
+        visible_keys = {(row["receiving_code"], row["product_sku"]) for row in result_rows}
+        assigned_after = pending_after = filtered_out_aftersales = 0
+        for event, candidates in zip(events, event_candidates):
+            if event["status"] == "已归属":
+                if candidates & visible_keys:
+                    assigned_after += 1
+                else:
+                    filtered_out_aftersales += 1
+            elif event["status"] == "待分摊":
+                if candidates & visible_keys:
+                    pending_after += 1
+                else:
+                    filtered_out_aftersales += 1
+        summary_after = {"batches": len({r["receiving_code"] for r in result_rows}),
+            "uniquely_attributed": assigned_after, "pending_allocation": pending_after,
+            "unassignable": unassigned}
+    else:
+        summary_after = dict(summary_before)
+        filtered_out_aftersales = 0
     result_rows.sort(key=lambda row: (row["po"], row["receiving_code"], row["product_sku"]))
     po_skus = defaultdict(set)
     for row in result_rows:
@@ -846,10 +967,12 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
     for row in result_rows:
         row["po_sku_count"] = len(po_skus.get(row["po"], set()))
     months = sorted({event["month"] for event in events})
-    return {"ok": True, "summary": {"batches": len({r["receiving_code"] for r in result_rows}),
-        "sku_rows": len(result_rows), "events": len(events), "uniquely_attributed": assigned,
-        "pending_allocation": pending, "unassignable": unassigned, "estimate": bool(estimate),
+    return {"ok": True, "summary": {**summary_after,
+        "sku_rows": len(result_rows), "events": len(events), "estimate": bool(estimate),
         "estimated_fraction_total": round(sum(r["pending_estimate"] for r in result_rows), 6)},
+        "summary_before_po_filter": summary_before,
+        "summary_after_po_filter": summary_after,
+        "filtered_out_aftersales": filtered_out_aftersales,
         "months": months, "batches": result_rows, "events": events}
 
 
@@ -1010,18 +1133,47 @@ def _build_live_snapshot(app_id: str, app_secret: str,
     diagnostics["orders"]["warehouse_order_code_count"] = len(warehouse_order_codes)
 
     shipment_diagnostics = {}
-    po_by_receipt = _shipment_po_map(app_id, app_secret, shipment_diagnostics,
-                                     progress=progress)
+    shipment_data = _shipment_data(app_id, app_secret, shipment_diagnostics,
+                                    progress=progress)
+    po_by_receipt = shipment_data["receipt_to_po"]
+    po_sku_inbound_qty = shipment_data["po_sku_qty"]
+    shipment_pos = shipment_data["shipment_pos"]
     diagnostics["shipment"] = shipment_diagnostics
+
+    outbound_receipts_by_po_sku = defaultdict(set)
+    for row in source_rows["logs"]:
+        if (_text(row.get("application_code")) != "订单签出"
+                or _row_date(row, "数据日期", "ibl_add_time") < "2026-08-01"):
+            continue
+        receipt = _text(row.get("receiving_code"))
+        sku = _text(row.get("product_barcode"))
+        po = _text(po_by_receipt.get(receipt))
+        try:
+            qty = abs(min(0.0, float(_text(row.get("ibl_quantity_change")) or 0)))
+        except ValueError:
+            qty = 0
+        if po and sku and qty > 0:
+            outbound_receipts_by_po_sku[(po, sku.casefold())].add(receipt)
+    matched_po_sku = shipment_data["po_sku_keys"] & set(outbound_receipts_by_po_sku)
+    diagnostics["shipment"].update({
+        "sku_match_count": len(matched_po_sku),
+        "sku_unmatched_count": len(shipment_data["po_sku_keys"] - matched_po_sku),
+        "multi_receipt_po_sku_count": sum(
+            len(receipts) > 1 for receipts in outbound_receipts_by_po_sku.values()),
+    })
 
     if progress is not None:
         progress.set_step("计算批次归属")
     default_view = build_sku_dashboard(source_rows["orders"], source_rows["logs"],
-                                       aftersale_rows, po_by_receipt)
+                                       aftersale_rows, po_by_receipt,
+                                       po_sku_inbound_qty=po_sku_inbound_qty,
+                                       shipment_pos=shipment_pos)
     if progress is not None:
         progress.check_deadline()
     estimated_view = build_sku_dashboard(source_rows["orders"], source_rows["logs"],
-                                         aftersale_rows, po_by_receipt, estimate=True)
+                                         aftersale_rows, po_by_receipt, estimate=True,
+                                         po_sku_inbound_qty=po_sku_inbound_qty,
+                                         shipment_pos=shipment_pos)
     if progress is not None:
         progress.check_deadline()
     generated_at = datetime.now(TAIPEI).isoformat(timespec="seconds")

@@ -20,7 +20,7 @@
     return `${flag} ${esc(b.po)} <button type="button" class="sku-toggle" data-po="${esc(b.po)}" aria-expanded="${expandedPo === b.po}">${num(b.po_sku_count)} SKU</button>`;
   }
   function rowHtml(b) {
-    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(b.shipped_qty)}</td><td>${num(view.aftersaleCount(b))}${b.pending_count ? ` <span class="badge estimate">另有 ${num(b.pending_count)} 待分摊</span>` : ''}${b.pending_estimate ? ` <span class="badge estimate">估算 ${num(b.pending_estimate)}</span>` : ''}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`;
+    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : `${num(b.inbound_qty)}${b.inbound_qty_scope ? ` <small class="status">${esc(b.inbound_qty_scope)}</small>` : ''}`}</td><td>${num(b.shipped_qty)}</td><td>${num(view.aftersaleCount(b))}${b.pending_count ? ` <span class="badge estimate">另有 ${num(b.pending_count)} 待分摊</span>` : ''}${b.pending_estimate ? ` <span class="badge estimate">估算 ${num(b.pending_estimate)}</span>` : ''}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`;
   }
   function poSkuDetailsHtml(po) {
     const skuRows = view.rowsForPo(data.batches, po);
@@ -88,6 +88,15 @@
       $('#kPending').textContent = num(body.summary.pending_allocation);
       $('#kUnassigned').textContent = num(body.summary.unassignable);
       $('#pendingHint').textContent = body.summary.estimate ? `已平均分摊估算 ${num(body.summary.estimated_fraction_total)} 条` : '不计入默认售后率';
+      const before = body.summary_before_po_filter;
+      const after = body.summary_after_po_filter || body.summary;
+      if (before && after && Number.isFinite(Number(body.filtered_out_aftersales))) {
+        const summaryText = s => `批次 ${num(s.batches)} · 已归属 ${num(s.uniquely_attributed)} · 待分摊 ${num(s.pending_allocation)} · 无法归属 ${num(s.unassignable)}`;
+        $('#poFilterStats').textContent = `PO 筛选前：${summaryText(before)}；筛选后：${summaryText(after)}；被过滤掉的售后 ${num(body.filtered_out_aftersales)} 条`;
+        $('#poFilterStats').hidden = false;
+      } else {
+        $('#poFilterStats').hidden = true;
+      }
       const month = $('#month'), oldMonth = month.value;
       month.innerHTML = '<option value="all">全部月份</option>' + body.months.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
       if ([...month.options].some(o => o.value === oldMonth)) month.value = oldMonth;
