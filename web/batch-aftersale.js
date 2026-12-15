@@ -1,21 +1,31 @@
 (() => {
   const $ = s => document.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  let data = null, highOnly = false, selected = null, page = 0;
+  let data = null, highOnly = false, selected = null, expandedPo = null, page = 0;
   const pageSize = 100;
   const num = v => Number(v || 0).toLocaleString('zh-CN', {maximumFractionDigits: 2});
   const rate = v => v == null ? '—' : `${(v * 100).toFixed(2)}%`;
+  const view = window.BatchAftersaleView;
   const filterMonth = () => $('#month').value;
   function monthFiltered(b) { return filterMonth() === 'all' || b.monthly.some(m => m.month === filterMonth() && m.count > 0) || b.pending_monthly.some(m => m.month === filterMonth() && m.count > 0); }
+  function filtered() {
+    const q = $('#search').value.trim().toLowerCase();
+    const rows = data.batches.filter(b => monthFiltered(b) &&
+      (!q || `${b.receiving_code} ${b.po} ${b.product_sku}`.toLowerCase().includes(q)) && (!highOnly || (b.rate ?? 0) > .05));
+    return view.sortAfterSaleRows(rows);
+  }
   function poCell(b) {
     if (b.po_status === '未对应') return '<span class="badge unmatched">未对应</span>';
     const flag = b.po_status === '待确认' ? '<span class="badge confirm">待确认</span>' : '';
-    return `${flag} ${esc(b.po)}<small class="status"> · ${num(b.po_sku_count)} SKU</small>`;
+    return `${flag} ${esc(b.po)} <button type="button" class="sku-toggle" data-po="${esc(b.po)}" aria-expanded="${expandedPo === b.po}">${num(b.po_sku_count)} SKU</button>`;
   }
-  function filtered() {
-    const q = $('#search').value.trim().toLowerCase();
-    return data.batches.filter(b => monthFiltered(b) &&
-      (!q || `${b.receiving_code} ${b.po} ${b.product_sku}`.toLowerCase().includes(q)) && (!highOnly || (b.rate ?? 0) > .05));
+  function rowHtml(b) {
+    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(b.shipped_qty)}</td><td>${num(view.aftersaleCount(b))}${b.pending_count ? ` <span class="badge estimate">另有 ${num(b.pending_count)} 待分摊</span>` : ''}${b.pending_estimate ? ` <span class="badge estimate">估算 ${num(b.pending_estimate)}</span>` : ''}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`;
+  }
+  function poSkuDetailsHtml(po) {
+    const skuRows = view.rowsForPo(data.batches, po);
+    const aftersaleLabel = $('#estimate').checked ? '售后数量（含估算）' : '售后数量';
+    return `<tr class="po-sku-details"><td colspan="7"><div class="sku-detail-wrap"><strong>${esc(po)} 下的 SKU 明细</strong><table class="sku-detail"><thead><tr><th>产品 SKU</th><th>销售数量</th><th>${aftersaleLabel}</th><th>售后率</th></tr></thead><tbody>${skuRows.map(s => `<tr><td>${esc(s.product_sku)}</td><td>${num(s.shipped_qty)}</td><td>${num(view.aftersaleCount(s))}${s.pending_count ? ` <small>（另有 ${num(s.pending_count)} 待分摊）</small>` : ''}</td><td>${rate(s.rate)}</td></tr>`).join('')}</tbody></table></div></td></tr>`;
   }
   function render() {
     const rows = filtered();
@@ -24,7 +34,15 @@
     $('#rowCount').textContent = `${rows.length.toLocaleString()} 个 PO/SKU 行`;
     $('#pageLabel').textContent = `${page + 1} / ${pages}`;
     $('#prev').disabled = page === 0; $('#next').disabled = page + 1 >= pages;
-    $('#rows').innerHTML = visible.length ? visible.map(b => `<tr><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(b.shipped_qty)}</td><td>${num(b.attributed)}${b.pending_count ? ` <span class="badge estimate">另有 ${num(b.pending_count)} 待分摊</span>` : ''}${b.pending_estimate ? ` <span class="badge estimate">估算 ${num(b.pending_estimate)}</span>` : ''}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`).join('') : '<tr><td class="empty" colspan="7">没有符合筛选条件的批次</td></tr>';
+    let expandedRendered = false;
+    $('#rows').innerHTML = visible.length ? visible.map(b => {
+      const row = rowHtml(b);
+      if (!expandedRendered && expandedPo === b.po && b.po_status !== '未对应') {
+        expandedRendered = true;
+        return row + poSkuDetailsHtml(b.po);
+      }
+      return row;
+    }).join('') : '<tr><td class="empty" colspan="7">没有符合筛选条件的批次</td></tr>';
   }
   function openBatch(code) {
     const b = data.batches.find(x => x.receiving_code === code); if (!b) return;
@@ -121,6 +139,17 @@
   $('#high').onclick = () => { highOnly = !highOnly; page = 0; $('#high').classList.toggle('on', highOnly); render(); };
   $('#prev').onclick = () => { page = Math.max(0, page - 1); render(); };
   $('#next').onclick = () => { page += 1; render(); };
+  $('#rows').addEventListener('click', event => {
+    const toggle = event.target.closest('.sku-toggle');
+    if (toggle) {
+      event.stopPropagation();
+      expandedPo = expandedPo === toggle.dataset.po ? null : toggle.dataset.po;
+      render();
+      return;
+    }
+    const row = event.target.closest('tr[data-receipt]');
+    if (row) openBatch(row.dataset.receipt);
+  });
   $('#refresh').onclick = startRefresh; $('#close').onclick = close; $('#drawerback').onclick = close;
   const initialSearch = new URLSearchParams(location.search).get('search');
   if (initialSearch) $('#search').value = initialSearch;

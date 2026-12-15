@@ -445,6 +445,15 @@ def batch_aftersale_js():
                         headers={"Cache-Control": _nocache()})
 
 
+@app.get("/batch-aftersale-view.js")
+def batch_aftersale_view_js():
+    p = WEB / "batch-aftersale-view.js"
+    if not p.exists():
+        raise HTTPException(404, "批次售后率明细脚本不存在")
+    return FileResponse(p, media_type="application/javascript",
+                        headers={"Cache-Control": _nocache()})
+
+
 @app.get("/api/batch-aftersale")
 def api_batch_aftersale(estimate: int = 0):
     """只读取 VOC_DATA_DIR 中最近一次原子生成的批次结果文件。"""

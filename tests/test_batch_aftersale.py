@@ -286,6 +286,17 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertFalse(response["ok"])
         self.assertIn("更新数据", response["error"])
 
+    def test_batch_aftersale_view_script_has_static_route(self):
+        from server import app as app_module
+
+        route = next(route for route in app_module.app.routes
+                     if getattr(route, "path", None) == "/batch-aftersale-view.js")
+        self.assertIs(route.endpoint, app_module.batch_aftersale_view_js)
+        response = app_module.batch_aftersale_view_js()
+        self.assertEqual(response.media_type, "application/javascript")
+        self.assertEqual(Path(response.path).name, "batch-aftersale-view.js")
+        self.assertTrue(Path(response.path).is_file())
+
     def test_live_snapshot_records_privacy_safe_read_diagnostics(self):
         order_sheets = [
             {"sheet_id": "SgTdu", "title": "orders", "grid_properties": {"row_count": 3, "column_count": 20}},
