@@ -14,16 +14,22 @@ import uuid
 from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
-from . import adapters, feishu
+from . import adapters, feishu, bitable_board
 from .sales_lock import try_lock
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 ORDER_WIKI = "https://oms7tcl6bo.feishu.cn/wiki/EGDFwkW3nimA1KkT5xxcS3d1n9c?sheet=SgTdu"
 LOG_WIKI = "https://oms7tcl6bo.feishu.cn/wiki/SDh4wQwN6i1VVkkB5jZczpTZnQd"
-AFTERSALE_SHEET_TITLE = "售后订单"
+AFTERSALE_BASE_TOKEN = "EmsLbLeKSasY4ZsXhYocpwaInKj"
+AFTERSALE_SHEET_TITLE = "售后订单"  # Used by the legacy offline compatibility reader only.
+AFTERSALE_TABLES = (
+    ("amazon_1", "tblxsG5v24ohZyF7", "日期", ("SKU", "易仓sku")),
+    ("amazon_2", "tblPYPZnDP06szoy", "日期", ("SKU", "易仓sku")),
+    ("wayfair", "tbleZkN9hVYq48g0", "客诉产生时间", ("SKU",)),
+)
 LOG_SHEET_ID = "1e1c77"
 SHIPMENT_SHEETS = (
     "https://oms7tcl6bo.feishu.cn/sheets/IyRFsgYxShYBHEtwatocEvLGnad?sheet=7256ef",
@@ -45,10 +51,10 @@ _TASK_LOCK_NAME = "batch-aftersale-refresh"
 _REQUEST_PACE_LOCK = threading.Lock()
 _LAST_VALUE_REQUEST = 0.0
 
-ORDER_COLUMNS = ("订单号", "warehouse_order_code", "数据日期", "系统创建时间")
+ORDER_COLUMNS = ("订单号", "warehouse_order_code", "销售SKU", "数据日期", "系统创建时间")
 LOG_COLUMNS = ("application_code", "ref_no", "receiving_code", "ibl_quantity_change",
                "数据日期", "ibl_add_time", "warehouse_desc", "warehouse_id", "product_barcode")
-AFTERSALE_COLUMNS = ("订单号", "售后日期", "SKU", "来源表")
+AFTERSALE_COLUMNS = ("订单号", "售后日期", "SKU", "易仓sku", "来源表")
 
 
 class _RefreshProgress:
@@ -137,6 +143,112 @@ def _spreadsheet_from_wiki(wiki_token: str, app_id: str, app_secret: str) -> str
     if obj_type != "sheet":
         raise feishu.FeishuError("知识库链接没有指向电子表格。")
     return obj_token
+
+
+def _shape_order_number(value) -> dict | None:
+    """Return a masked shape only; never retain or report the source order ID."""
+    raw = _text(value)
+    if not raw:
+        return None
+    shape = "".join("#" if ch.isdigit() else "A" if ch.isalpha() else ch for ch in raw)
+    return {"length": len(raw), "prefix_pattern": shape[:8]}
+
+
+def _sample_order_shapes(values, limit: int = 5) -> list[dict]:
+    return [shape for shape in (_shape_order_number(value) for value in sorted(values)) if shape][:limit]
+
+
+def _bitable_value(value) -> str:
+    # Feishu text fields can arrive as a string or a list of text fragments.
+    if isinstance(value, list):
+        return "".join(_text(item.get("text") if isinstance(item, dict) else item) for item in value).strip()
+    if isinstance(value, dict):
+        return _text(value.get("text") or value.get("value"))
+    return _text(value)
+
+
+def _date_from_bitable(value) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(value / 1000, tz=TAIPEI).date().isoformat()
+        except (OverflowError, OSError, ValueError):
+            return ""
+    raw = _text(value)
+    if re.fullmatch(r"\d{12,14}", raw):
+        try:
+            return datetime.fromtimestamp(int(raw) / 1000, tz=TAIPEI).date().isoformat()
+        except (OverflowError, OSError, ValueError):
+            return ""
+    return _date(raw)
+
+
+def _fetch_aftersale_bitable_table(token: str, table_id: str, label: str,
+                                    date_field: str, sku_fields: tuple[str, ...],
+                                    progress: _RefreshProgress | None = None) -> tuple[list[dict], dict]:
+    """Validate exact 订单号 field and stream pages while projecting away PII."""
+    def paced_http(url, *, headers):
+        if progress is not None:
+            progress.set_step(f"{label} 字段/记录读取")
+        _pace_value_request()
+        if progress is not None:
+            progress.check_deadline()
+        return feishu._http_json(url, headers=headers)
+
+    fields = bitable_board.fetch_fields(token, AFTERSALE_BASE_TOKEN, table_id,
+                                        http=paced_http, required_fields={"订单号": 1})
+    if "订单号" not in fields:
+        raise feishu.FeishuError(f"{label}缺少精确字段“订单号”，无法匹配售后订单。")
+    available = set(fields)
+    projected_fields = [name for name in ("订单号", date_field, *sku_fields) if name in available]
+    base = (f"{feishu._OPEN}/bitable/v1/apps/{quote(AFTERSALE_BASE_TOKEN, safe='')}"
+            f"/tables/{quote(table_id, safe='')}/records")
+    rows, page_token, seen_tokens = [], "", set()
+    page_count = 0
+    started = time.perf_counter()
+    order_numbers = set()
+    sample_shapes = []
+    while page_count < 401:
+        page_count += 1
+        if progress is not None:
+            progress.set_step(f"{label} {page_count} 页")
+        query = {"page_size": 500}
+        if page_token:
+            query["page_token"] = page_token
+        payload = paced_http(base + "?" + urlencode(query),
+                              headers={"Authorization": "Bearer " + token})
+        data = payload.get("data") or {}
+        records = data.get("items") or []
+        for record in records:
+            source = record.get("fields") if isinstance(record, dict) else None
+            source = source if isinstance(source, dict) else {}
+            order_no = _bitable_value(source.get("订单号"))
+            if order_no:
+                order_numbers.add(order_no)
+                shape = _shape_order_number(order_no)
+                if len(sample_shapes) < 5:
+                    sample_shapes.append(shape)
+            row = {"订单号": order_no, "售后日期": _date_from_bitable(source.get(date_field)),
+                   "SKU": _bitable_value(source.get("SKU")),
+                   "易仓sku": _bitable_value(source.get("易仓sku")),
+                   "来源表": label}
+            # Only these explicitly selected business fields survive; contacts,
+            # names, addresses, original text and all other columns are dropped.
+            rows.append(row)
+        if data.get("has_more") is False:
+            break
+        next_token = data.get("page_token") or ""
+        if not next_token or next_token in seen_tokens:
+            raise feishu.FeishuError(f"{label}记录分页令牌缺失或重复，已停止读取。")
+        seen_tokens.add(next_token)
+        page_token = next_token
+    else:
+        raise feishu.FeishuError(f"{label}记录分页超过安全上限。")
+    return rows, {"records_read": len(rows), "order_number_rows": sum(bool(r["订单号"]) for r in rows),
+                  "distinct_order_numbers": len(order_numbers), "sample_shapes": sample_shapes,
+                  "parseable_date_rows": sum(bool(r["售后日期"]) for r in rows),
+                  "fields_checked": projected_fields, "pages": page_count,
+                  "elapsed_seconds": round(time.perf_counter() - started, 3),
+                  "order_numbers": order_numbers}
 
 
 def _read_target_sheets(app_id: str, app_secret: str) -> tuple[list[dict], list[dict], list[dict]]:
@@ -558,6 +670,133 @@ def build_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict]
             "batches": result_batches, "events": event_records}
 
 
+def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[dict],
+                        po_by_receipt: dict[str, str], *, estimate: bool = False) -> dict:
+    """Aggregate at PO + receiving code + SKU using the Eccang -> ref_no chain."""
+    order_to_woc = defaultdict(set)
+    order_to_sales_skus = defaultdict(set)
+    for row in orders:
+        if _row_date(row, "数据日期", "系统创建时间") < "2026-08-01":
+            continue
+        order_no, woc = _text(row.get("订单号")), _text(row.get("warehouse_order_code"))
+        if order_no and woc:
+            order_to_woc[order_no].add(woc)
+            sku = _text(row.get("销售SKU"))
+            if sku:
+                order_to_sales_skus[order_no].add(sku.casefold())
+
+    rows = {}
+    woc_to_keys = defaultdict(set)
+    woc_sku_aliases = defaultdict(set)
+    for row in logs:
+        if _row_date(row, "数据日期", "ibl_add_time") < "2026-08-01":
+            continue
+        code = _text(row.get("receiving_code"))
+        sku = _text(row.get("product_barcode"))
+        if not code or not sku:
+            continue
+        key = (code, sku)
+        agg = rows.setdefault(key, {"receiving_code": code, "product_sku": sku,
+                                    "inbound_qty": 0.0, "shipped_qty": 0.0,
+                                    "attributed": 0.0, "estimate_count": 0.0,
+                                    "pending_count": 0, "pending_estimate": 0.0,
+                                    "months": defaultdict(float), "pending_monthly": defaultdict(int),
+                                    "warehouses": set()})
+        agg["warehouses"].add(_text(row.get("warehouse_desc")) or _text(row.get("warehouse_id")))
+        app_code = _text(row.get("application_code"))
+        try:
+            delta = float(_text(row.get("ibl_quantity_change")) or 0)
+        except ValueError:
+            delta = 0.0
+        # Only explicit inbound transaction names count as inbound. Inventory sync,
+        # stock adjustment, import and shelving quantities are not re-labelled.
+        if app_code in {"采购入库", "采购入库单"}:
+            agg["inbound_qty"] += max(0.0, delta)
+        if app_code == "订单签出":
+            agg["shipped_qty"] += abs(min(0.0, delta))
+            woc = _text(row.get("ref_no"))
+            if woc:
+                woc_to_keys[woc].add(key)
+                woc_sku_aliases[(woc, sku.casefold())].add(key)
+
+    # Restrict numerator candidates to SKU rows with actual outbound quantity.
+    rows = {key: agg for key, agg in rows.items() if agg["shipped_qty"] > 0}
+    events, pending, unassigned, assigned = [], 0, 0, 0
+    for row in aftersales:
+        order_no = _text(row.get("订单号"))
+        event_date = _text(row.get("售后日期"))
+        if not event_date or event_date < "2026-08-01":
+            continue
+        wocs = order_to_woc.get(order_no, set())
+        candidates = set().union(*(woc_to_keys.get(woc, set()) for woc in wocs)) if wocs else set()
+        source_skus = {_text(row.get(name)).casefold() for name in ("易仓sku", "SKU") if _text(row.get(name))}
+        if source_skus:
+            sku_wocs = {woc for woc in wocs if order_to_sales_skus.get(order_no, set()) & source_skus}
+            if sku_wocs:
+                candidates = set().union(*(woc_to_keys.get(woc, set()) for woc in sku_wocs))
+        exact = set().union(*(woc_sku_aliases.get((woc, sku), set())
+                              for woc in wocs for sku in source_skus)) if source_skus else set()
+        if exact:
+            candidates = exact
+        event = {"date": event_date, "month": event_date[:7],
+                 "sku": _text(row.get("易仓sku")) or _text(row.get("SKU")),
+                 "candidate_count": len(candidates)}
+        if len(candidates) == 1:
+            key = next(iter(candidates))
+            rows[key]["attributed"] += 1
+            rows[key]["months"][event["month"]] += 1
+            assigned += 1
+            event["status"] = "已归属"
+            event["receiving_codes"] = [key[0]]
+            event["product_sku"] = key[1]
+        elif candidates:
+            pending += 1
+            event["status"] = "待分摊"
+            event["receiving_codes"] = sorted({key[0] for key in candidates})
+            for key in candidates:
+                rows[key]["pending_count"] += 1
+                rows[key]["pending_monthly"][event["month"]] += 1
+                if estimate:
+                    share = 1 / len(candidates)
+                    rows[key]["estimate_count"] += share
+                    rows[key]["months"][event["month"]] += share
+        else:
+            unassigned += 1
+            event["status"] = "无法归属"
+            event["receiving_codes"] = []
+            event["product_sku"] = ""
+        events.append(event)
+
+    result_rows = []
+    for (code, sku), agg in rows.items():
+        po = _text(po_by_receipt.get(code))
+        numerator = agg["attributed"] + (agg["estimate_count"] if estimate else 0)
+        result_rows.append({"receiving_code": code, "po": po or "未对应",
+            "po_status": "待确认" if po in SPECIAL_POS else ("已对应" if po else "未对应"),
+            "product_sku": sku,
+            "inbound_qty": agg["inbound_qty"] if agg["inbound_qty"] else None,
+            "shipped_qty": agg["shipped_qty"], "attributed": agg["attributed"],
+            "pending_count": agg["pending_count"],
+            "pending_estimate": agg["estimate_count"] if estimate else 0,
+            "rate": numerator / agg["shipped_qty"] if agg["shipped_qty"] else None,
+            "warehouse": next((x for x in agg["warehouses"] if x), "未注明"),
+            "monthly": [{"month": m, "count": n} for m, n in sorted(agg["months"].items())],
+            "pending_monthly": [{"month": m, "count": n} for m, n in sorted(agg["pending_monthly"].items())]})
+    result_rows.sort(key=lambda row: (row["po"], row["receiving_code"], row["product_sku"]))
+    po_skus = defaultdict(set)
+    for row in result_rows:
+        if row["po"] != "未对应":
+            po_skus[row["po"]].add(row["product_sku"])
+    for row in result_rows:
+        row["po_sku_count"] = len(po_skus.get(row["po"], set()))
+    months = sorted({event["month"] for event in events})
+    return {"ok": True, "summary": {"batches": len({r["receiving_code"] for r in result_rows}),
+        "sku_rows": len(result_rows), "events": len(events), "uniquely_attributed": assigned,
+        "pending_allocation": pending, "unassignable": unassigned, "estimate": bool(estimate),
+        "estimated_fraction_total": round(sum(r["pending_estimate"] for r in result_rows), 6)},
+        "months": months, "batches": result_rows, "events": events}
+
+
 def _live_result_file(data_dir: Path | str) -> Path:
     return Path(data_dir) / RESULT_FILENAME
 
@@ -642,15 +881,11 @@ def _build_live_snapshot(app_id: str, app_secret: str,
     log_sheets = feishu._sheets_of(token, log_token)
     order_sheet = _find_sheet(order_sheets, "SgTdu")
     log_sheet = _find_sheet(log_sheets, LOG_SHEET_ID)
-    aftersale_sheet = next((s for s in order_sheets if s.get("title") == AFTERSALE_SHEET_TITLE), None)
-    if not aftersale_sheet:
-        raise feishu.FeishuError("订单电子表格中找不到“售后订单”工作表。")
 
     diagnostics = {"tables": {}}
     read_sets = (
         ("orders", "订单", order_token, order_sheet, ORDER_COLUMNS, ("数据日期", "系统创建时间")),
         ("logs", "日志", log_token, log_sheet, LOG_COLUMNS, ("数据日期", "ibl_add_time")),
-        ("aftersales", "售后订单", order_token, aftersale_sheet, AFTERSALE_COLUMNS, ("售后日期",)),
     )
     source_rows = {}
     for name, label, spreadsheet, sheet, columns, date_keys in read_sets:
@@ -666,9 +901,43 @@ def _build_live_snapshot(app_id: str, app_secret: str,
         stats["elapsed_seconds"] = round(time.perf_counter() - started, 3)
         diagnostics["tables"][name] = stats
 
+    aftersale_rows = []
+    aftersale_source_diagnostics = {}
+    for name, table_id, date_field, sku_fields in AFTERSALE_TABLES:
+        if progress is not None:
+            progress.set_step(f"售后表 {name}")
+        rows, table_diag = _fetch_aftersale_bitable_table(
+            token, table_id, name, date_field, sku_fields, progress=progress)
+        aftersale_rows.extend(rows)
+        aftersale_source_diagnostics[name] = table_diag
+    diagnostics["aftersale_tables"] = aftersale_source_diagnostics
+
     order_numbers = {_text(row.get("订单号")) for row in source_rows["orders"] if _text(row.get("订单号"))}
     ref_numbers = {_text(row.get("ref_no")) for row in source_rows["logs"] if _text(row.get("ref_no"))}
+    warehouse_order_codes = {_text(row.get("warehouse_order_code"))
+                             for row in source_rows["orders"] if _text(row.get("warehouse_order_code"))}
     diagnostics["order_log_ref_intersection_count"] = len(order_numbers & ref_numbers)
+    diagnostics["warehouse_order_code_log_ref_intersection_count"] = len(warehouse_order_codes & ref_numbers)
+    order_to_woc = defaultdict(set)
+    for row in source_rows["orders"]:
+        if _text(row.get("订单号")) and _text(row.get("warehouse_order_code")):
+            order_to_woc[_text(row["订单号"])].add(_text(row["warehouse_order_code"]))
+    for table_diag in aftersale_source_diagnostics.values():
+        # The public diagnostics contain counts and masked shapes only; raw IDs
+        # remain in local working sets and are never serialized.
+        ids = table_diag.pop("order_numbers", set())
+        table_diag["intersection_eccang_order_numbers"] = len(ids & order_numbers)
+        table_diag["intersection_log_ref_no_direct"] = len(ids & ref_numbers)
+        linked_order_ids = {order for order in ids & order_numbers
+                            if order_to_woc.get(order, set()) & ref_numbers}
+        table_diag["intersection_via_eccang_to_log_ref_no"] = len(linked_order_ids)
+    diagnostics["orders"] = {"order_number_rows": sum(bool(_text(r.get("订单号"))) for r in source_rows["orders"]),
+                              "distinct_order_numbers": len(order_numbers)}
+    diagnostics["logs"] = {"ref_no_rows": sum(bool(_text(r.get("ref_no"))) for r in source_rows["logs"]),
+                           "distinct_ref_no": len(ref_numbers),
+                           "ref_no_sample_shapes": _sample_order_shapes(ref_numbers)}
+    diagnostics["orders"]["order_number_sample_shapes"] = _sample_order_shapes(order_numbers)
+    diagnostics["orders"]["warehouse_order_code_count"] = len(warehouse_order_codes)
 
     shipment_diagnostics = {}
     po_by_receipt = _shipment_po_map(app_id, app_secret, shipment_diagnostics,
@@ -677,12 +946,12 @@ def _build_live_snapshot(app_id: str, app_secret: str,
 
     if progress is not None:
         progress.set_step("计算批次归属")
-    default_view = build_dashboard(source_rows["orders"], source_rows["logs"],
-                                   source_rows["aftersales"], po_by_receipt)
+    default_view = build_sku_dashboard(source_rows["orders"], source_rows["logs"],
+                                       aftersale_rows, po_by_receipt)
     if progress is not None:
         progress.check_deadline()
-    estimated_view = build_dashboard(source_rows["orders"], source_rows["logs"],
-                                     source_rows["aftersales"], po_by_receipt, estimate=True)
+    estimated_view = build_sku_dashboard(source_rows["orders"], source_rows["logs"],
+                                         aftersale_rows, po_by_receipt, estimate=True)
     if progress is not None:
         progress.check_deadline()
     generated_at = datetime.now(TAIPEI).isoformat(timespec="seconds")

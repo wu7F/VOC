@@ -10,22 +10,21 @@
   function poCell(b) {
     if (b.po_status === '未对应') return '<span class="badge unmatched">未对应</span>';
     const flag = b.po_status === '待确认' ? '<span class="badge confirm">待确认</span>' : '';
-    return `${flag} ${esc(b.po)}`;
+    return `${flag} ${esc(b.po)}<small class="status"> · ${num(b.po_sku_count)} SKU</small>`;
   }
   function filtered() {
-    const q = $('#search').value.trim().toLowerCase(), warehouse = $('#warehouse').value;
-    return data.batches.filter(b => monthFiltered(b) && (warehouse === 'all' || b.warehouse === warehouse) &&
-      (!q || `${b.receiving_code} ${b.po}`.toLowerCase().includes(q)) && (!highOnly || (b.rate ?? 0) > .05));
+    const q = $('#search').value.trim().toLowerCase();
+    return data.batches.filter(b => monthFiltered(b) &&
+      (!q || `${b.receiving_code} ${b.po} ${b.product_sku}`.toLowerCase().includes(q)) && (!highOnly || (b.rate ?? 0) > .05));
   }
   function render() {
     const rows = filtered();
     const pages = Math.max(1, Math.ceil(rows.length / pageSize)); page = Math.min(page, pages - 1);
     const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
-    $('#rowCount').textContent = `${rows.length.toLocaleString()} 个批次`;
+    $('#rowCount').textContent = `${rows.length.toLocaleString()} 个 PO/SKU 行`;
     $('#pageLabel').textContent = `${page + 1} / ${pages}`;
     $('#prev').disabled = page === 0; $('#next').disabled = page + 1 >= pages;
-    $('#rows').innerHTML = visible.length ? visible.map(b => `<tr data-code="${esc(b.receiving_code)}"><td class="code">${esc(b.receiving_code)}</td><td>${poCell(b)}</td><td>${esc(b.warehouse)}</td><td>${num(b.shipped_qty)}</td><td>${num(b.attributed)}</td><td>${b.pending_count ? `${num(b.pending_count)} 条候选${b.pending_estimate ? ` · <span class="badge estimate">${num(b.pending_estimate)} 估算</span>` : ''}` : '—'}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`).join('') : '<tr><td class="empty" colspan="7">没有符合筛选条件的批次</td></tr>';
-    document.querySelectorAll('#rows tr[data-code]').forEach(tr => tr.onclick = () => openBatch(tr.dataset.code));
+    $('#rows').innerHTML = visible.length ? visible.map(b => `<tr><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(b.shipped_qty)}</td><td>${num(b.attributed)}${b.pending_count ? ` <span class="badge estimate">另有 ${num(b.pending_count)} 待分摊</span>` : ''}${b.pending_estimate ? ` <span class="badge estimate">估算 ${num(b.pending_estimate)}</span>` : ''}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`).join('') : '<tr><td class="empty" colspan="7">没有符合筛选条件的批次</td></tr>';
   }
   function openBatch(code) {
     const b = data.batches.find(x => x.receiving_code === code); if (!b) return;
@@ -74,10 +73,6 @@
       const month = $('#month'), oldMonth = month.value;
       month.innerHTML = '<option value="all">全部月份</option>' + body.months.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
       if ([...month.options].some(o => o.value === oldMonth)) month.value = oldMonth;
-      const wh = $('#warehouse'), oldWh = wh.value;
-      const warehouses = [...new Set(body.batches.map(b => b.warehouse).filter(Boolean))].sort();
-      wh.innerHTML = '<option value="all">全部仓库</option>' + warehouses.map(w => `<option value="${esc(w)}">${esc(w)}</option>`).join('');
-      if ([...wh.options].some(o => o.value === oldWh)) wh.value = oldWh;
       render(); if (selected) openBatch(selected);
     } catch (e) { setError(e.message || '读取数据失败'); }
   }
@@ -121,7 +116,7 @@
       $('#sourceStatus').textContent = '更新失败';
     }
   }
-  ['month','warehouse','search'].forEach(id => $(`#${id}`).addEventListener('input', () => { page = 0; render(); }));
+  ['month','search'].forEach(id => $(`#${id}`).addEventListener('input', () => { page = 0; render(); }));
   $('#estimate').onchange = () => { page = 0; loadSaved(); };
   $('#high').onclick = () => { highOnly = !highOnly; page = 0; $('#high').classList.toggle('on', highOnly); render(); };
   $('#prev').onclick = () => { page = Math.max(0, page - 1); render(); };

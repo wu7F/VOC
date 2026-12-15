@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlparse
 from unittest.mock import MagicMock, Mock, patch
 
 from server import batch_aftersale, feishu
-from server.batch_aftersale import build_dashboard, load_snapshot
+from server.batch_aftersale import build_dashboard, build_sku_dashboard, load_snapshot
 
 
 class BatchAftersaleTests(unittest.TestCase):
@@ -61,6 +61,37 @@ class BatchAftersaleTests(unittest.TestCase):
         result = build_dashboard(self.orders, self.logs, self.aftersales, {})
         self.assertEqual(result["summary"]["uniquely_attributed"], 2)
         self.assertEqual(result["summary"]["pending_allocation"], 0)
+
+    def test_sku_dashboard_joins_order_to_ref_and_counts_outbound_qty(self):
+        orders = [{"订单号": "AMZ-1", "warehouse_order_code": "W1", "数据日期": "2026-08-01"}]
+        logs = [
+            {"application_code": "订单签出", "ref_no": "W1", "receiving_code": "R1",
+             "product_barcode": "SKU-1", "ibl_quantity_change": "-3", "数据日期": "2026-08-01"},
+            {"application_code": "同步服务商库存", "ref_no": "W1", "receiving_code": "R1",
+             "product_barcode": "SKU-1", "ibl_quantity_change": "99", "数据日期": "2026-08-01"},
+            {"application_code": "采购入库", "ref_no": "", "receiving_code": "R1",
+             "product_barcode": "SKU-1", "ibl_quantity_change": "5", "数据日期": "2026-08-01"},
+        ]
+        aftersales = [{"订单号": "AMZ-1", "售后日期": "2026-08-03", "易仓sku": "SKU-1"}]
+        result = build_sku_dashboard(orders, logs, aftersales, {"R1": "PO-1"})
+        self.assertEqual(result["summary"]["uniquely_attributed"], 1)
+        row = result["batches"][0]
+        self.assertEqual((row["po"], row["receiving_code"], row["product_sku"]),
+                         ("PO-1", "R1", "SKU-1"))
+        self.assertEqual(row["po_sku_count"], 1)
+        self.assertEqual(row["inbound_qty"], 5)
+        self.assertEqual(row["shipped_qty"], 3)
+        self.assertEqual(row["rate"], 1 / 3)
+
+    def test_sku_dashboard_does_not_guess_inbound_from_inventory_sync(self):
+        result = build_sku_dashboard(
+            [{"订单号": "O", "warehouse_order_code": "W", "数据日期": "2026-08-01"}],
+            [{"application_code": "订单签出", "ref_no": "W", "receiving_code": "R",
+              "product_barcode": "S", "ibl_quantity_change": "-2", "数据日期": "2026-08-01"},
+             {"application_code": "同步服务商库存", "receiving_code": "R", "product_barcode": "S",
+              "ibl_quantity_change": "50", "数据日期": "2026-08-01"}],
+            [{"订单号": "O", "售后日期": "2026-08-02", "SKU": "S"}], {},)
+        self.assertIsNone(result["batches"][0]["inbound_qty"])
 
     def test_snapshot_replay_counts_and_no_personal_fields(self):
         result = load_snapshot("/tmp/batch-aftersale-snapshot")
@@ -258,26 +289,24 @@ class BatchAftersaleTests(unittest.TestCase):
     def test_live_snapshot_records_privacy_safe_read_diagnostics(self):
         order_sheets = [
             {"sheet_id": "SgTdu", "title": "orders", "grid_properties": {"row_count": 3, "column_count": 20}},
-            {"sheet_id": "After", "title": "售后订单", "grid_properties": {"row_count": 2, "column_count": 12}},
         ]
         log_sheets = [
             {"sheet_id": batch_aftersale.LOG_SHEET_ID, "title": "logs",
              "grid_properties": {"row_count": 2, "column_count": 15}},
         ]
         projected = {
-            "orders": [{"订单号": "W1", "warehouse_order_code": "WOC1", "数据日期": "2026-08-01"}],
-            "logs": [{"ref_no": "W1", "receiving_code": "R1", "application_code": "订单签出",
-                      "ibl_quantity_change": "-1", "数据日期": "2026-08-01"}],
-            "aftersales": [{"订单号": "W1", "售后日期": "2026-08-02", "SKU": "SKU1"}],
+            "orders": [{"订单号": "O1", "warehouse_order_code": "WOC1", "数据日期": "2026-08-01"}],
+            "logs": [{"ref_no": "WOC1", "receiving_code": "R1", "application_code": "订单签出",
+                      "ibl_quantity_change": "-1", "product_barcode": "SKU1", "数据日期": "2026-08-01"}],
         }
 
         def fake_rows(_token, _spreadsheet, sheet, columns, _date_keys, stats, **_kwargs):
-            name = sheet["title"]
             stats.update({"rows_read": 1, "parseable_date_rows": 1,
                           "requests": 1, "grid_rows_scanned": 2,
                           "grid_rows": sheet["grid_properties"]["row_count"],
                           "grid_columns": sheet["grid_properties"]["column_count"]})
-            yield from projected["aftersales" if columns == batch_aftersale.AFTERSALE_COLUMNS else name]
+            name = "orders" if columns == batch_aftersale.ORDER_COLUMNS else "logs"
+            yield from projected[name]
 
         def fake_spreadsheet(wiki, *_credentials):
             return "orders-doc" if wiki.startswith("EGDF") else "logs-doc"
@@ -288,6 +317,12 @@ class BatchAftersaleTests(unittest.TestCase):
               patch.object(batch_aftersale, "_spreadsheet_from_wiki", side_effect=fake_spreadsheet),
               patch.object(feishu, "_sheets_of", side_effect=lambda _token, doc: order_sheets if doc == "orders-doc" else log_sheets),
               patch.object(batch_aftersale, "_iter_projected_rows", side_effect=fake_rows),
+              patch.object(batch_aftersale, "_fetch_aftersale_bitable_table",
+                           side_effect=lambda _token, table, label, *_args, **_kwargs: (
+                               [{"订单号": "O1", "售后日期": "2026-08-02", "SKU": "SKU1", "易仓sku": "SKU1"}],
+                               {"records_read": 1, "order_number_rows": 1, "distinct_order_numbers": 1,
+                                "parseable_date_rows": 1, "sample_shapes": [{"length": 2, "prefix_pattern": "AA"}],
+                                "order_numbers": {"O1"}})),
               patch.object(batch_aftersale, "_shipment_po_map",
                            side_effect=lambda _app, _secret, target, **_kwargs: (target.update(shipment_diagnostics) or {"R1": "PO1"}))):
             result = batch_aftersale._build_live_snapshot("id", "secret")
@@ -295,12 +330,36 @@ class BatchAftersaleTests(unittest.TestCase):
         diagnostics = result["diagnostics"]
         self.assertEqual(diagnostics["tables"]["orders"]["parseable_date_rows"], 1)
         self.assertEqual(diagnostics["tables"]["logs"]["parseable_date_rows"], 1)
-        self.assertEqual(diagnostics["tables"]["aftersales"]["parseable_date_rows"], 1)
-        self.assertEqual(diagnostics["order_log_ref_intersection_count"], 1)
+        self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["parseable_date_rows"], 1)
+        self.assertEqual(diagnostics["order_log_ref_intersection_count"], 0)
+        self.assertEqual(diagnostics["warehouse_order_code_log_ref_intersection_count"], 1)
+        self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["intersection_eccang_order_numbers"], 1)
+        self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["intersection_via_eccang_to_log_ref_no"], 1)
         self.assertEqual(diagnostics["shipment"]["rows_read"], 9)
         self.assertEqual(diagnostics["shipment"]["columns_read"], 2)
         self.assertEqual(diagnostics["shipment"]["po_mapping_count"], 7)
         self.assertNotIn("O1", repr(diagnostics))
+        self.assertEqual(result["views"]["default"]["batches"][0]["product_sku"], "SKU1")
+        json.dumps(result)
+
+    def test_bitable_aftersale_reader_validates_order_field_and_drops_other_fields(self):
+        from server import bitable_board
+        payload = {"data": {"items": [
+            {"record_id": "r1", "fields": {"订单号": "123-4567890123", "日期": 1798761600000,
+                "SKU": "S-1", "姓名": "private-name", "地址": "private-address"}},
+        ], "has_more": False}}
+        with (patch.object(batch_aftersale, "REQUEST_INTERVAL_SECONDS", 0),
+              patch.object(bitable_board, "fetch_fields", return_value={"订单号": {"type": 1}, "日期": {"type": 5}, "SKU": {"type": 1}}) as fields,
+              patch.object(feishu, "_http_json", return_value=payload)):
+            rows, diagnostics = batch_aftersale._fetch_aftersale_bitable_table(
+                "token", "table", "amazon_1", "日期", ("SKU", "易仓sku"))
+        fields.assert_called_once()
+        self.assertEqual(rows[0]["订单号"], "123-4567890123")
+        self.assertEqual(rows[0]["SKU"], "S-1")
+        self.assertNotIn("姓名", rows[0])
+        self.assertNotIn("地址", rows[0])
+        self.assertEqual(diagnostics["sample_shapes"][0]["prefix_pattern"], "###-####")
+        self.assertEqual(diagnostics["parseable_date_rows"], 1)
 
     def test_background_refresh_is_single_flight_and_writes_atomic_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
