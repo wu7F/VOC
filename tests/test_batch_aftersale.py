@@ -316,6 +316,7 @@ class BatchAftersaleTests(unittest.TestCase):
         with (patch.object(feishu, "get_tenant_token", return_value="tenant"),
               patch.object(batch_aftersale, "_spreadsheet_from_wiki", side_effect=fake_spreadsheet),
               patch.object(feishu, "_sheets_of", side_effect=lambda _token, doc: order_sheets if doc == "orders-doc" else log_sheets),
+              patch.object(batch_aftersale, "_find_orders_sheet", return_value=order_sheets[0]),
               patch.object(batch_aftersale, "_iter_projected_rows", side_effect=fake_rows),
               patch.object(batch_aftersale, "_fetch_aftersale_bitable_table",
                            side_effect=lambda _token, table, label, *_args, **_kwargs: (
@@ -333,14 +334,37 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["parseable_date_rows"], 1)
         self.assertEqual(diagnostics["order_log_ref_intersection_count"], 0)
         self.assertEqual(diagnostics["warehouse_order_code_log_ref_intersection_count"], 1)
+        self.assertEqual(diagnostics["orders"]["rows_read"], 1)
+        self.assertEqual(diagnostics["orders"]["warehouse_order_code_rows"], 1)
+        self.assertEqual(diagnostics["orders"]["warehouse_order_code_log_ref_intersection_count"], 1)
         self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["intersection_eccang_order_numbers"], 1)
         self.assertEqual(diagnostics["aftersale_tables"]["amazon_1"]["intersection_via_eccang_to_log_ref_no"], 1)
         self.assertEqual(diagnostics["shipment"]["rows_read"], 9)
         self.assertEqual(diagnostics["shipment"]["columns_read"], 2)
         self.assertEqual(diagnostics["shipment"]["po_mapping_count"], 7)
+        self.assertEqual(diagnostics["logs"]["application_code_counts"], {"订单签出": 1})
         self.assertNotIn("O1", repr(diagnostics))
         self.assertEqual(result["views"]["default"]["batches"][0]["product_sku"], "SKU1")
         json.dumps(result)
+
+    def test_orders_sheet_selection_uses_required_headers_instead_of_stale_sheet_id(self):
+        sheets = [
+            {"sheet_id": "SgTdu", "title": "旧售后表", "grid_properties": {"row_count": 525, "column_count": 4}},
+            {"sheet_id": "real-orders", "title": "易仓订单", "grid_properties": {"row_count": 25129, "column_count": 20}},
+        ]
+        headers = {
+            "SgTdu": {"订单号", "售后日期"},
+            "real-orders": {"订单号", "warehouse_order_code", "销售SKU"},
+        }
+        with patch.object(batch_aftersale, "_sheet_header", side_effect=lambda _token, _doc, sheet, _progress=None: headers[sheet["sheet_id"]]):
+            chosen = batch_aftersale._find_orders_sheet("tenant", "orders-doc", sheets)
+        self.assertEqual(chosen["sheet_id"], "real-orders")
+
+    def test_orders_sheet_selection_fails_clearly_when_required_headers_missing(self):
+        sheets = [{"sheet_id": "SgTdu", "title": "售后表", "grid_properties": {"row_count": 525, "column_count": 4}}]
+        with (patch.object(batch_aftersale, "_sheet_header", return_value={"订单号", "售后日期"}),
+              self.assertRaisesRegex(feishu.FeishuError, "warehouse_order_code")):
+            batch_aftersale._find_orders_sheet("tenant", "orders-doc", sheets)
 
     def test_bitable_aftersale_reader_validates_order_field_and_drops_other_fields(self):
         from server import bitable_board

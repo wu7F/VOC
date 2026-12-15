@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -258,7 +258,7 @@ def _read_target_sheets(app_id: str, app_secret: str) -> tuple[list[dict], list[
     token = feishu.get_tenant_token(app_id, app_secret)
     order_sheets = feishu._sheets_of(token, order_token)
     log_sheets = feishu._sheets_of(token, log_token)
-    order_sheet = _find_sheet(order_sheets, "SgTdu")
+    order_sheet = _find_orders_sheet(token, order_token, order_sheets)
     log_sheet = _find_sheet(log_sheets, LOG_SHEET_ID)
     aftersale = next((s for s in order_sheets if s.get("title") == AFTERSALE_SHEET_TITLE), None)
     if not aftersale:
@@ -273,6 +273,56 @@ def _find_sheet(sheets: list[dict], sheet_id: str) -> dict:
     if len(matches) != 1 or matches[0].get("resource_type", "sheet") != "sheet":
         raise feishu.FeishuError("指定的批次售后工作表不存在或不是电子表格。")
     return matches[0]
+
+
+def _sheet_header(token: str, spreadsheet_token: str, sheet: dict,
+                  progress: _RefreshProgress | None = None) -> set[str]:
+    """Read a small header probe from one worksheet without retaining row data."""
+    props = sheet.get("grid_properties") or {}
+    row_count, column_count = props.get("row_count"), props.get("column_count")
+    sheet_id = _text(sheet.get("sheet_id"))
+    if not sheet_id or type(row_count) is not int or row_count < 1 or type(column_count) is not int or column_count < 1:
+        return set()
+    end_row = min(row_count, 15)
+    range_name = f"{sheet_id}!A1:{_column_name(column_count)}{end_row}"
+    if progress is not None:
+        progress.set_step(f"检查订单表工作表：{_text(sheet.get('title')) or sheet_id}")
+        progress.check_deadline()
+    _pace_value_request()
+    response = feishu._http_json(
+        f"{feishu._OPEN}/sheets/v2/spreadsheets/{spreadsheet_token}/values/{quote(range_name, safe='')}?valueRenderOption=ToString",
+        headers={"Authorization": "Bearer " + token})
+    values = ((response.get("data") or {}).get("valueRange") or {}).get("values") or []
+    if not isinstance(values, list) or not values:
+        return set()
+    header_index = adapters.find_header_row(values[:15])
+    return {str(value).strip() for value in adapters.make_cols(values[header_index]) if str(value).strip()}
+
+
+def _find_orders_sheet(token: str, spreadsheet_token: str, sheets: list[dict],
+                       progress: _RefreshProgress | None = None) -> dict:
+    """Choose the actual Eccang orders sheet by its required join-key headers."""
+    candidates = [sheet for sheet in sheets
+                  if sheet.get("resource_type", "sheet") == "sheet"
+                  and (sheet.get("grid_properties") or {}).get("row_count", 0) > 0]
+    # Probe the linked tab first, then inspect the rest only if it is not the
+    # expected schema. The linked tab can be stale or point at an aftersale tab.
+    candidates.sort(key=lambda sheet: sheet.get("sheet_id") != "SgTdu")
+    matches = []
+    for sheet in candidates:
+        headers = _sheet_header(token, spreadsheet_token, sheet, progress)
+        if {"订单号", "warehouse_order_code"}.issubset(headers):
+            if sheet.get("sheet_id") == "SgTdu":
+                return sheet
+            matches.append(sheet)
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise feishu.FeishuError(
+            "易仓订单电子表格中找不到同时包含“订单号”和“warehouse_order_code”列的订单工作表。"
+            "为避免把售后工作表当成订单表，已停止读取。")
+    ids = ", ".join(_text(sheet.get("sheet_id")) for sheet in matches)
+    raise feishu.FeishuError(f"易仓订单电子表格有多个匹配订单工作表（{ids}），请确认工作表。")
 
 
 def _column_name(index: int) -> str:
@@ -440,7 +490,8 @@ def _iter_sheet_column_pair_chunks(token: str, spreadsheet_token: str, sheet: di
 def _iter_projected_rows(token: str, spreadsheet_token: str, sheet: dict,
                          columns: tuple[str, ...], date_keys: tuple[str, ...],
                          stats: dict, progress: _RefreshProgress | None = None,
-                         progress_label: str = "读取表"):
+                         progress_label: str = "读取表",
+                         required_columns: tuple[str, ...] = ()):
     header = None
     indexes = None
     stats.update({"grid_rows": (sheet.get("grid_properties") or {}).get("row_count", 0),
@@ -455,6 +506,11 @@ def _iter_projected_rows(token: str, spreadsheet_token: str, sheet: dict,
             header_index = adapters.find_header_row(chunk[:15])
             header = adapters.make_cols(chunk[header_index])
             indexes = {name: i for i, name in enumerate(header) if name in columns}
+            missing = [name for name in required_columns if name not in indexes]
+            if missing:
+                raise feishu.FeishuError(
+                    f"{_text(sheet.get('title')) or progress_label}缺少必需列：{', '.join(missing)}。"
+                    "已停止读取，避免使用不完整订单映射。")
             row_iter = chunk[header_index + 1:]
         else:
             row_iter = chunk
@@ -879,7 +935,7 @@ def _build_live_snapshot(app_id: str, app_secret: str,
     log_token = _spreadsheet_from_wiki("SDh4wQwN6i1VVkkB5jZczpTZnQd", app_id, app_secret)
     order_sheets = feishu._sheets_of(token, order_token)
     log_sheets = feishu._sheets_of(token, log_token)
-    order_sheet = _find_sheet(order_sheets, "SgTdu")
+    order_sheet = _find_orders_sheet(token, order_token, order_sheets, progress=progress)
     log_sheet = _find_sheet(log_sheets, LOG_SHEET_ID)
 
     diagnostics = {"tables": {}}
@@ -897,7 +953,8 @@ def _build_live_snapshot(app_id: str, app_secret: str,
         stats = {}
         source_rows[name] = list(_iter_projected_rows(
             token, spreadsheet, sheet, columns, date_keys, stats,
-            progress=progress, progress_label=label))
+            progress=progress, progress_label=label,
+            required_columns=("订单号", "warehouse_order_code") if name == "orders" else ()))
         stats["elapsed_seconds"] = round(time.perf_counter() - started, 3)
         diagnostics["tables"][name] = stats
 
@@ -916,6 +973,9 @@ def _build_live_snapshot(app_id: str, app_secret: str,
     ref_numbers = {_text(row.get("ref_no")) for row in source_rows["logs"] if _text(row.get("ref_no"))}
     warehouse_order_codes = {_text(row.get("warehouse_order_code"))
                              for row in source_rows["orders"] if _text(row.get("warehouse_order_code"))}
+    if not warehouse_order_codes:
+        raise feishu.FeishuError(
+            "订单工作表已读取，但 warehouse_order_code 全为空；订单到日志 ref_no 的匹配已停止。")
     diagnostics["order_log_ref_intersection_count"] = len(order_numbers & ref_numbers)
     diagnostics["warehouse_order_code_log_ref_intersection_count"] = len(warehouse_order_codes & ref_numbers)
     order_to_woc = defaultdict(set)
@@ -932,10 +992,20 @@ def _build_live_snapshot(app_id: str, app_secret: str,
                             if order_to_woc.get(order, set()) & ref_numbers}
         table_diag["intersection_via_eccang_to_log_ref_no"] = len(linked_order_ids)
     diagnostics["orders"] = {"order_number_rows": sum(bool(_text(r.get("订单号"))) for r in source_rows["orders"]),
-                              "distinct_order_numbers": len(order_numbers)}
+                             "rows_read": len(source_rows["orders"]),
+                             "warehouse_order_code_rows": sum(bool(_text(r.get("warehouse_order_code")))
+                                                               for r in source_rows["orders"]),
+                             "distinct_order_numbers": len(order_numbers),
+                             "distinct_warehouse_order_codes": len(warehouse_order_codes),
+                             "warehouse_order_code_log_ref_intersection_count": len(warehouse_order_codes & ref_numbers),
+                             "selected_sheet_id": _text(order_sheet.get("sheet_id")),
+                             "selected_sheet_title": _text(order_sheet.get("title")),
+                             "grid_rows": (order_sheet.get("grid_properties") or {}).get("row_count", 0)}
     diagnostics["logs"] = {"ref_no_rows": sum(bool(_text(r.get("ref_no"))) for r in source_rows["logs"]),
                            "distinct_ref_no": len(ref_numbers),
                            "ref_no_sample_shapes": _sample_order_shapes(ref_numbers)}
+    diagnostics["logs"]["application_code_counts"] = dict(Counter(
+        _text(row.get("application_code")) or "(空)" for row in source_rows["logs"]))
     diagnostics["orders"]["order_number_sample_shapes"] = _sample_order_shapes(order_numbers)
     diagnostics["orders"]["warehouse_order_code_count"] = len(warehouse_order_codes)
 
