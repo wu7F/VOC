@@ -25,6 +25,8 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 ORDER_WIKI = "https://oms7tcl6bo.feishu.cn/wiki/EGDFwkW3nimA1KkT5xxcS3d1n9c?sheet=SgTdu"
 LOG_WIKI = "https://oms7tcl6bo.feishu.cn/wiki/SDh4wQwN6i1VVkkB5jZczpTZnQd"
 AFTERSALE_BASE_TOKEN = "EmsLbLeKSasY4ZsXhYocpwaInKj"
+WAYFAIR_SALES_TABLE_ID = "tblqdIy1im66p76r"
+WAYFAIR_PLATFORM = "wayfairnew"
 AFTERSALE_SHEET_TITLE = "售后订单"  # Used by the legacy offline compatibility reader only.
 AFTERSALE_TABLES = (
     ("amazon_1", "tblxsG5v24ohZyF7", "日期", ("SKU", "易仓sku")),
@@ -52,7 +54,7 @@ _TASK_LOCK_NAME = "batch-aftersale-refresh"
 _REQUEST_PACE_LOCK = threading.Lock()
 _LAST_VALUE_REQUEST = 0.0
 
-ORDER_COLUMNS = ("订单号", "warehouse_order_code", "销售SKU", "数据日期", "系统创建时间")
+ORDER_COLUMNS = ("订单号", "warehouse_order_code", "销售SKU", "数据日期", "系统创建时间", "平台")
 LOG_COLUMNS = ("application_code", "ref_no", "receiving_code", "ibl_quantity_change",
                "数据日期", "ibl_add_time", "warehouse_desc", "warehouse_id", "product_barcode")
 AFTERSALE_COLUMNS = ("订单号", "售后日期", "SKU", "易仓sku", "来源表")
@@ -250,6 +252,68 @@ def _fetch_aftersale_bitable_table(token: str, table_id: str, label: str,
                   "fields_checked": projected_fields, "pages": page_count,
                   "elapsed_seconds": round(time.perf_counter() - started, 3),
                   "order_numbers": order_numbers}
+
+
+def _fetch_wayfair_sales_order_numbers(token: str,
+                                      progress: _RefreshProgress | None = None) -> tuple[set[str], dict]:
+    """Read only the Wayfair sales-table order key; drop all unrelated fields."""
+    def paced_http(url, *, headers):
+        if progress is not None:
+            progress.set_step("Wayfair 销量表字段/记录读取")
+        _pace_value_request()
+        if progress is not None:
+            progress.check_deadline()
+        return feishu._http_json(url, headers=headers)
+
+    fields = bitable_board.fetch_fields(token, AFTERSALE_BASE_TOKEN,
+                                        WAYFAIR_SALES_TABLE_ID, http=paced_http,
+                                        required_fields={"订单编号": 1})
+    if "订单编号" not in fields:
+        raise feishu.FeishuError("Wayfair 销量表缺少精确字段“订单编号”，无法关联售后订单。")
+    base = (f"{feishu._OPEN}/bitable/v1/apps/{quote(AFTERSALE_BASE_TOKEN, safe='')}"
+            f"/tables/{quote(WAYFAIR_SALES_TABLE_ID, safe='')}/records")
+    order_numbers, page_token, seen_tokens = set(), "", set()
+    row_count = empty_count = page_count = 0
+    sample_shapes = []
+    started = time.perf_counter()
+    while page_count < 401:
+        page_count += 1
+        if progress is not None:
+            progress.set_step(f"Wayfair 销量表 {page_count} 页")
+        query = {"page_size": 500}
+        if page_token:
+            query["page_token"] = page_token
+        payload = paced_http(base + "?" + urlencode(query),
+                             headers={"Authorization": "Bearer " + token})
+        data = payload.get("data") or {}
+        records = data.get("items") or []
+        for record in records:
+            source = record.get("fields") if isinstance(record, dict) else None
+            source = source if isinstance(source, dict) else {}
+            order_no = _bitable_value(source.get("订单编号"))
+            row_count += 1
+            if order_no:
+                order_numbers.add(order_no)
+                if len(sample_shapes) < 5:
+                    sample_shapes.append(_shape_order_number(order_no))
+            else:
+                empty_count += 1
+        if data.get("has_more") is False:
+            break
+        next_token = data.get("page_token") or ""
+        if not next_token or next_token in seen_tokens:
+            raise feishu.FeishuError("Wayfair 销量表分页令牌缺失或重复，已停止读取。")
+        seen_tokens.add(next_token)
+        page_token = next_token
+    else:
+        raise feishu.FeishuError("Wayfair 销量表分页超过安全上限。")
+    return order_numbers, {"records_read": row_count,
+                           "order_number_rows": row_count - empty_count,
+                           "empty_order_number_rows": empty_count,
+                           "distinct_order_numbers": len(order_numbers),
+                           "sample_shapes": sample_shapes,
+                           "fields_checked": ["订单编号"], "pages": page_count,
+                           "elapsed_seconds": round(time.perf_counter() - started, 3)}
 
 
 def _read_target_sheets(app_id: str, app_secret: str) -> tuple[list[dict], list[dict], list[dict]]:
@@ -834,7 +898,8 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
                         po_receipt_sku_inbound_qty: dict[tuple[str, str, str], float] | None = None,
                         po_sku_inbound_qty: dict[tuple[str, str], float] | None = None,
                         po_inbound_qty: dict[str, float] | None = None,
-                        shipment_pos: set[str] | None = None) -> dict:
+                        shipment_pos: set[str] | None = None,
+                        wayfair_sales_order_numbers: set[str] | None = None) -> dict:
     """Aggregate at PO + receiving code + SKU using the Eccang -> ref_no chain."""
     order_to_woc = defaultdict(set)
     order_to_sales_skus = defaultdict(set)
@@ -843,10 +908,12 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             continue
         order_no, woc = _text(row.get("订单号")), _text(row.get("warehouse_order_code"))
         if order_no and woc:
-            order_to_woc[order_no].add(woc)
+            platform = _text(row.get("平台")).casefold() or "amazon"
+            order_key = (platform, order_no)
+            order_to_woc[order_key].add(woc)
             sku = _text(row.get("销售SKU"))
             if sku:
-                order_to_sales_skus[order_no].add(sku.casefold())
+                order_to_sales_skus[order_key].add(sku.casefold())
 
     rows = {}
     woc_to_keys = defaultdict(set)
@@ -881,16 +948,27 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
     # Restrict numerator candidates to SKU rows with actual outbound quantity.
     rows = {key: agg for key, agg in rows.items() if agg["shipped_qty"] > 0}
     events, event_candidates, pending, unassigned, assigned = [], [], 0, 0, 0
+    wayfair_sales_order_numbers = {_text(value) for value in (wayfair_sales_order_numbers or set())
+                                   if _text(value)}
     for row in aftersales:
         order_no = _text(row.get("订单号"))
         event_date = _text(row.get("售后日期"))
         if not event_date or event_date < "2026-08-01":
             continue
-        wocs = order_to_woc.get(order_no, set())
+        is_wayfair = _text(row.get("来源表")) == "wayfair"
+        source_platform = WAYFAIR_PLATFORM if is_wayfair else "amazon"
+        # Wayfair's aftersale number must occur in its sales table before it
+        # can be joined to a Wayfair Eccang reference number. No cross-platform
+        # fallback is allowed for either source.
+        if is_wayfair and order_no not in wayfair_sales_order_numbers:
+            wocs = set()
+        else:
+            wocs = order_to_woc.get((source_platform, order_no), set())
         candidates = set().union(*(woc_to_keys.get(woc, set()) for woc in wocs)) if wocs else set()
         source_skus = {_text(row.get(name)).casefold() for name in ("易仓sku", "SKU") if _text(row.get(name))}
         if source_skus:
-            sku_wocs = {woc for woc in wocs if order_to_sales_skus.get(order_no, set()) & source_skus}
+            sku_wocs = {woc for woc in wocs
+                        if order_to_sales_skus.get((source_platform, order_no), set()) & source_skus}
             if sku_wocs:
                 candidates = set().union(*(woc_to_keys.get(woc, set()) for woc in sku_wocs))
         exact = set().union(*(woc_sku_aliases.get((woc, sku), set())
@@ -1107,6 +1185,8 @@ def _build_live_snapshot(app_id: str, app_secret: str,
         aftersale_rows.extend(rows)
         aftersale_source_diagnostics[name] = table_diag
     diagnostics["aftersale_tables"] = aftersale_source_diagnostics
+    wayfair_sales_order_numbers, wayfair_sales_diagnostics = _fetch_wayfair_sales_order_numbers(
+        token, progress=progress)
 
     order_numbers = {_text(row.get("订单号")) for row in source_rows["orders"] if _text(row.get("订单号"))}
     ref_numbers = {_text(row.get("ref_no")) for row in source_rows["logs"] if _text(row.get("ref_no"))}
@@ -1118,17 +1198,47 @@ def _build_live_snapshot(app_id: str, app_secret: str,
     diagnostics["order_log_ref_intersection_count"] = len(order_numbers & ref_numbers)
     diagnostics["warehouse_order_code_log_ref_intersection_count"] = len(warehouse_order_codes & ref_numbers)
     order_to_woc = defaultdict(set)
+    platform_order_numbers = defaultdict(set)
     for row in source_rows["orders"]:
-        if _text(row.get("订单号")) and _text(row.get("warehouse_order_code")):
-            order_to_woc[_text(row["订单号"])].add(_text(row["warehouse_order_code"]))
-    for table_diag in aftersale_source_diagnostics.values():
+        order_no, woc = _text(row.get("订单号")), _text(row.get("warehouse_order_code"))
+        if order_no:
+            platform = _text(row.get("平台")).casefold() or "amazon"
+            platform_order_numbers[platform].add(order_no)
+            if woc:
+                order_to_woc[(platform, order_no)].add(woc)
+    ref_numbers_by_platform = platform_order_numbers
+    wayfair_ref_numbers = ref_numbers_by_platform.get(WAYFAIR_PLATFORM, set())
+    wayfair_sales_to_ref_numbers = wayfair_sales_order_numbers & wayfair_ref_numbers
+    wayfair_after_diag = aftersale_source_diagnostics.get("wayfair", {})
+    wayfair_aftersale_numbers = wayfair_after_diag.get("order_numbers", set())
+    wayfair_aftersale_to_sales = wayfair_aftersale_numbers & wayfair_sales_order_numbers
+    wayfair_aftersale_to_ref = wayfair_aftersale_to_sales & wayfair_sales_to_ref_numbers
+    wayfair_log_ref_numbers = {woc for ref in wayfair_aftersale_to_ref
+                               for woc in order_to_woc.get((WAYFAIR_PLATFORM, ref), set())}
+    wayfair_aftersale_via_log = {ref for ref in wayfair_aftersale_to_ref
+                                 if order_to_woc.get((WAYFAIR_PLATFORM, ref), set()) & ref_numbers}
+    wayfair_sales_diagnostics.update({
+        "intersection_wayfair_aftersale_order_numbers": len(wayfair_aftersale_to_sales),
+        "intersection_wayfair_sales_eccang_reference_numbers": len(wayfair_sales_to_ref_numbers),
+        "intersection_wayfair_aftersale_to_eccang_references": len(wayfair_aftersale_to_ref),
+        "intersection_wayfair_warehouse_codes_log_ref_no": len(wayfair_log_ref_numbers & ref_numbers),
+        "intersection_wayfair_aftersale_to_log_ref_no": len(wayfair_aftersale_via_log),
+    })
+    diagnostics["wayfair_sales"] = wayfair_sales_diagnostics
+    for table_name, table_diag in aftersale_source_diagnostics.items():
         # The public diagnostics contain counts and masked shapes only; raw IDs
         # remain in local working sets and are never serialized.
         ids = table_diag.pop("order_numbers", set())
-        table_diag["intersection_eccang_order_numbers"] = len(ids & order_numbers)
+        source_platform = WAYFAIR_PLATFORM if table_name == "wayfair" else "amazon"
+        source_order_numbers = platform_order_numbers.get(source_platform, set())
+        table_diag["intersection_eccang_order_numbers"] = len(ids & source_order_numbers)
         table_diag["intersection_log_ref_no_direct"] = len(ids & ref_numbers)
-        linked_order_ids = {order for order in ids & order_numbers
-                            if order_to_woc.get(order, set()) & ref_numbers}
+        if table_name == "wayfair":
+            linked_order_ids = wayfair_aftersale_via_log
+            table_diag["intersection_wayfair_sales_order_numbers"] = len(ids & wayfair_sales_order_numbers)
+        else:
+            linked_order_ids = {order for order in ids & source_order_numbers
+                                if order_to_woc.get((source_platform, order), set()) & ref_numbers}
         table_diag["intersection_via_eccang_to_log_ref_no"] = len(linked_order_ids)
     diagnostics["orders"] = {"order_number_rows": sum(bool(_text(r.get("订单号"))) for r in source_rows["orders"]),
                              "rows_read": len(source_rows["orders"]),
@@ -1185,7 +1295,8 @@ def _build_live_snapshot(app_id: str, app_secret: str,
                                        po_receipt_sku_inbound_qty=po_receipt_sku_inbound_qty,
                                        po_sku_inbound_qty=po_sku_inbound_qty,
                                        po_inbound_qty=po_inbound_qty,
-                                       shipment_pos=shipment_pos)
+                                       shipment_pos=shipment_pos,
+                                       wayfair_sales_order_numbers=wayfair_sales_order_numbers)
     if progress is not None:
         progress.check_deadline()
     estimated_view = build_sku_dashboard(source_rows["orders"], source_rows["logs"],
@@ -1193,7 +1304,8 @@ def _build_live_snapshot(app_id: str, app_secret: str,
                                          po_receipt_sku_inbound_qty=po_receipt_sku_inbound_qty,
                                          po_sku_inbound_qty=po_sku_inbound_qty,
                                          po_inbound_qty=po_inbound_qty,
-                                         shipment_pos=shipment_pos)
+                                         shipment_pos=shipment_pos,
+                                         wayfair_sales_order_numbers=wayfair_sales_order_numbers)
     if progress is not None:
         progress.check_deadline()
     generated_at = datetime.now(TAIPEI).isoformat(timespec="seconds")
