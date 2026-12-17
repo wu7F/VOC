@@ -15,8 +15,7 @@
     if (selectedPlatform === 'other') {
       const entries = Object.entries(metrics).filter(([p]) => !['amazon', 'wayfairnew'].includes(p));
       const sold = entries.reduce((n, [,m]) => n + Number(m.sold_orders || 0), 0);
-      const after = entries.reduce((n, [,m]) => n + Number(m.aftersale_orders || 0), 0);
-      return {sold, after, rate: sold ? after / sold : null};
+      return {sold: Number(b.other_platform_sold_orders || 0), after: null, rate: null};
     }
     const m = metrics[selectedPlatform] || {};
     return {sold: Number(m.sold_orders || 0), after: Number(m.aftersale_orders || 0), rate: m.rate ?? null};
@@ -36,7 +35,8 @@
   }
   function rowHtml(b) {
     const metric = poMetrics(b);
-    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(metric.sold)}</td><td>${num(metric.after)}</td><td class="rate ${(metric.rate ?? 0) > .05 ? 'high' : ''}">${rate(metric.rate)}</td></tr>`;
+    const otherHint = filterPlatform() === 'all' && b.other_platform_sold_orders ? ` <small>（其他平台 ${num(b.other_platform_sold_orders)}）</small>` : '';
+    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(metric.sold)}${otherHint}</td><td>${metric.after == null ? '—' : num(metric.after)}</td><td class="rate ${(metric.rate ?? 0) > .05 ? 'high' : ''}">${rate(metric.rate)}</td></tr>`;
   }
   function poSkuDetailsHtml(po) {
     const skuRows = view.rowsForPo(data.batches, po);

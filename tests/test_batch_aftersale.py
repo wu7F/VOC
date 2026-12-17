@@ -559,11 +559,12 @@ class BatchAftersaleTests(unittest.TestCase):
             {"订单号": "SAME", "warehouse_order_code": "WA2", "销售SKU": "S1", "平台": "amazon", "数据日期": "2026-08-02"},
             {"订单号": "SAME", "warehouse_order_code": "WW", "销售SKU": "S1", "平台": "wayfairnew", "数据日期": "2026-08-02"},
             {"订单号": "A2", "warehouse_order_code": "WA3", "销售SKU": "S1", "平台": "amazon", "数据日期": "2026-08-02"},
+            {"订单号": "S3", "warehouse_order_code": "WS", "销售SKU": "S1", "平台": "shein", "数据日期": "2026-08-02"},
         ]
         logs = [
             {"application_code": "订单签出", "ref_no": woc, "receiving_code": receipt,
              "product_barcode": "S1", "ibl_quantity_change": "-1", "数据日期": "2026-08-02"}
-            for woc, receipt in (("WA1", "RA1"), ("WA2", "RA2"), ("WA3", "RA3"), ("WW", "RW"))
+            for woc, receipt in (("WA1", "RA1"), ("WA2", "RA2"), ("WA3", "RA3"), ("WW", "RW"), ("WS", "RS"))
         ]
         logs.append({"application_code": "订单签出", "ref_no": "NO-ORDER-MATCH",
                      "receiving_code": "R-UNMATCHED", "product_barcode": "S1",
@@ -574,7 +575,7 @@ class BatchAftersaleTests(unittest.TestCase):
             {"订单号": "SAME", "售后日期": "2026-08-03", "SKU": "S1", "来源表": "wayfair"},
         ]
         result = build_sku_dashboard(orders, logs, aftersales,
-            {"RA1": "PO-A", "RA2": "PO-B", "RA3": "PO-A", "RW": "PO-W"},
+            {"RA1": "PO-A", "RA2": "PO-B", "RA3": "PO-A", "RW": "PO-W", "RS": "PO-A"},
             shipment_pos={"PO-A", "PO-B", "PO-W"},
             wayfair_sales_order_numbers={"SAME"})
         by_receipt = {row["receiving_code"]: row for row in result["batches"]}
@@ -582,6 +583,9 @@ class BatchAftersaleTests(unittest.TestCase):
                          {"sold_orders": 2, "aftersale_orders": 1, "rate": 0.5})
         self.assertEqual(by_receipt["RA1"]["rate"],
                          by_receipt["RA1"]["aftersale_orders"] / by_receipt["RA1"]["sold_orders"])
+        self.assertEqual(by_receipt["RA1"]["sold_orders"], 2)
+        self.assertEqual(by_receipt["RA1"]["aftersale_orders"], 1)
+        self.assertEqual(by_receipt["RA1"]["other_platform_sold_orders"], 1)
         self.assertEqual(by_receipt["RA2"]["platform_metrics"]["amazon"]["sold_orders"], 1)
         self.assertEqual(by_receipt["RW"]["platform_metrics"]["wayfairnew"]["aftersale_orders"], 1)
         self.assertEqual(result["diagnostics"]["outbound_order_unmatched_rows"], 1)

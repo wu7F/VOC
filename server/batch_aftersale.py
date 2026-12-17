@@ -1056,8 +1056,12 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             after = len(po_aftersale_orders.get(po, {}).get(platform, set()))
             platform_metrics[platform] = {"sold_orders": sold, "aftersale_orders": after,
                                           "rate": after / sold if sold else None}
-        sold_total = len(set().union(*po_sales_orders.get(po, {}).values())) if po_platforms else 0
-        after_total = len(set().union(*po_aftersale_orders.get(po, {}).values())) if po_aftersale_orders.get(po) else 0
+        rate_platforms = po_platforms & {"amazon", WAYFAIR_PLATFORM}
+        sold_total = len(set().union(*(po_sales_orders[po][p] for p in rate_platforms))) if rate_platforms else 0
+        after_total = len(set().union(*(po_aftersale_orders.get(po, {}).get(p, set())
+                                        for p in rate_platforms))) if rate_platforms else 0
+        other_platform_sold = len(set().union(*(po_sales_orders[po][p]
+                                                  for p in po_platforms - rate_platforms))) if po_platforms - rate_platforms else 0
         result_rows.append({"receiving_code": code, "po": po or "未对应",
             "po_status": "待确认" if po in SPECIAL_POS else ("已对应" if po else "未对应"),
             "product_sku": sku,
@@ -1069,6 +1073,7 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             "shipped_qty": agg["shipped_qty"], "attributed": agg["attributed"],
             "sold_orders": sold_total, "aftersale_orders": after_total,
             "rate": after_total / sold_total if sold_total else None,
+            "other_platform_sold_orders": other_platform_sold,
             "platform_metrics": platform_metrics,
             "pending_count": agg["pending_count"],
             "pending_estimate": agg["estimate_count"] if estimate else 0,
