@@ -97,6 +97,9 @@
     try {
       const body = await fetchJson(`/api/batch-aftersale?estimate=${$('#estimate').checked ? 1 : 0}`, {cache:'no-store'});
       data = body; $('#alert').style.display = 'none';
+      const unmatchedOutbound = Number(body.diagnostics?.outbound_order_unmatched_rows || 0);
+      $('#outboundMismatch').textContent = `订单签出但订单表没有对应仓库订单号：${num(unmatchedOutbound)} 条记录（${num(body.diagnostics?.outbound_order_unmatched_distinct_ref_no || 0)} 个不同日志 ref_no）`;
+      $('#outboundMismatch').hidden = false;
       const generated = body.generated_at ? new Date(body.generated_at).toLocaleString('zh-CN', {timeZone:'Asia/Taipei'}) : '未知';
       $('#generatedAt').textContent = `数据生成于 ${generated}（台北）`;
       $('#sourceStatus').textContent = `${body.source || '本地快照'} · Asia/Taipei`;

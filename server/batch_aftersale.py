@@ -959,6 +959,18 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
                 po = _text(po_by_receipt.get(receipt))
                 if po:
                     po_sales_orders[po][order_key[0]].add(order_key)
+    known_warehouse_orders = set(woc_to_order_keys)
+    unmatched_outbound_refs = set()
+    unmatched_outbound_rows = 0
+    for log in logs:
+        if _row_date(log, "数据日期", "ibl_add_time") < "2026-08-01":
+            continue
+        if _text(log.get("application_code")) != "订单签出":
+            continue
+        ref_no = _text(log.get("ref_no"))
+        if ref_no and ref_no not in known_warehouse_orders:
+            unmatched_outbound_rows += 1
+            unmatched_outbound_refs.add(ref_no)
     events, event_candidates, pending, unassigned, assigned = [], [], 0, 0, 0
     wayfair_sales_order_numbers = {_text(value) for value in (wayfair_sales_order_numbers or set())
                                    if _text(value)}
@@ -1060,7 +1072,6 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             "platform_metrics": platform_metrics,
             "pending_count": agg["pending_count"],
             "pending_estimate": agg["estimate_count"] if estimate else 0,
-            "rate": numerator / agg["shipped_qty"] if agg["shipped_qty"] else None,
             "warehouse": next((x for x in agg["warehouses"] if x), "未注明"),
             "monthly": [{"month": m, "count": n} for m, n in sorted(agg["months"].items())],
             "pending_monthly": [{"month": m, "count": n} for m, n in sorted(agg["pending_monthly"].items())]})
@@ -1102,7 +1113,9 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
         "summary_before_po_filter": summary_before,
         "summary_after_po_filter": summary_after,
         "filtered_out_aftersales": filtered_out_aftersales,
-        "months": months, "batches": result_rows, "events": events}
+        "months": months, "batches": result_rows, "events": events,
+        "diagnostics": {"outbound_order_unmatched_rows": unmatched_outbound_rows,
+                        "outbound_order_unmatched_distinct_ref_no": len(unmatched_outbound_refs)}}
 
 
 def _live_result_file(data_dir: Path | str) -> Path:

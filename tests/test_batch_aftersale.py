@@ -81,7 +81,9 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual(row["po_sku_count"], 1)
         self.assertIsNone(row["inbound_qty"])
         self.assertEqual(row["shipped_qty"], 3)
-        self.assertEqual(row["rate"], 1 / 3)
+        self.assertEqual(row["sold_orders"], 1)
+        self.assertEqual(row["aftersale_orders"], 1)
+        self.assertEqual(row["rate"], 1)
 
     def test_wayfair_aftersale_uses_sales_ref_and_wayfair_platform_only(self):
         shared_reference = "shared-order-id"
@@ -563,6 +565,9 @@ class BatchAftersaleTests(unittest.TestCase):
              "product_barcode": "S1", "ibl_quantity_change": "-1", "数据日期": "2026-08-02"}
             for woc, receipt in (("WA1", "RA1"), ("WA2", "RA2"), ("WA3", "RA3"), ("WW", "RW"))
         ]
+        logs.append({"application_code": "订单签出", "ref_no": "NO-ORDER-MATCH",
+                     "receiving_code": "R-UNMATCHED", "product_barcode": "S1",
+                     "ibl_quantity_change": "-1", "数据日期": "2026-08-02"})
         aftersales = [
             {"订单号": "SAME", "售后日期": "2026-08-03", "SKU": "S1", "来源表": "amazon_1"},
             {"订单号": "SAME", "售后日期": "2026-08-04", "SKU": "S1", "来源表": "amazon_2"},
@@ -575,8 +580,12 @@ class BatchAftersaleTests(unittest.TestCase):
         by_receipt = {row["receiving_code"]: row for row in result["batches"]}
         self.assertEqual(by_receipt["RA1"]["platform_metrics"]["amazon"],
                          {"sold_orders": 2, "aftersale_orders": 1, "rate": 0.5})
+        self.assertEqual(by_receipt["RA1"]["rate"],
+                         by_receipt["RA1"]["aftersale_orders"] / by_receipt["RA1"]["sold_orders"])
         self.assertEqual(by_receipt["RA2"]["platform_metrics"]["amazon"]["sold_orders"], 1)
         self.assertEqual(by_receipt["RW"]["platform_metrics"]["wayfairnew"]["aftersale_orders"], 1)
+        self.assertEqual(result["diagnostics"]["outbound_order_unmatched_rows"], 1)
+        self.assertEqual(result["diagnostics"]["outbound_order_unmatched_distinct_ref_no"], 1)
 
     def test_bitable_aftersale_reader_validates_order_field_and_drops_other_fields(self):
         from server import bitable_board
