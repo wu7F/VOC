@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
-from . import adapters, feishu, bitable_board
+from . import adapters, feishu, bitable_board, component_sales
 from .sales_lock import try_lock
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -113,6 +113,30 @@ class _RefreshProgress:
 
 def _text(value) -> str:
     return "" if value is None else str(value).strip()
+
+
+def _optional_sku_display_names(token: str) -> dict[str, str]:
+    """Read the shared SKU pairing names; failure must not block dashboard refresh."""
+    try:
+        paired, _, _ = bitable_board.fetch_pairing(token, bitable_board.DEFAULT_APP_TOKEN)
+    except Exception:
+        return {}
+    names = {str(sku): _text(item.get("display_name"))
+             for sku, item in paired.items()
+             if str(sku).strip() and _text(item.get("display_name"))}
+    for component, canonical in component_sales.COMPONENT_ALIASES.items():
+        if not names.get(canonical) and names.get(component):
+            names[canonical] = names[component]
+    return names
+
+
+def _canonical_component_sku(sku: str) -> str:
+    return component_sales.COMPONENT_ALIASES.get(sku, sku)
+
+
+def _attach_sku_display_names(view: dict, names: dict[str, str]) -> None:
+    for row in view.get("batches", []):
+        row["display_name"] = names.get(_text(row.get("product_sku")), "")
 
 
 def _date(value) -> str:
@@ -991,7 +1015,8 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
         else:
             wocs = order_to_woc.get((source_platform, order_no), set())
         candidates = set().union(*(woc_to_keys.get(woc, set()) for woc in wocs)) if wocs else set()
-        source_skus = {_text(row.get(name)).casefold() for name in ("易仓sku", "SKU") if _text(row.get(name))}
+        source_skus = {_text(row.get(name)).casefold()
+                       for name in ("易仓sku", "SKU") if _text(row.get(name))}
         if source_skus:
             sku_wocs = {woc for woc in wocs
                         if order_to_sales_skus.get((source_platform, order_no), set()) & source_skus}
@@ -1066,24 +1091,34 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
                                         for p in rate_platforms))) if rate_platforms else 0
         other_platform_sold = len(set().union(*(po_sales_orders[po][p]
                                                   for p in po_platforms - rate_platforms))) if po_platforms - rate_platforms else 0
-        sku_sold_platforms = set(po_sku_sales_orders.get(po, {}).get(sku, {}))
+        canonical_sku = _canonical_component_sku(sku)
+        component_skus = [candidate for candidate in po_sku_sales_orders.get(po, {})
+                          if _canonical_component_sku(candidate) == canonical_sku]
+        sku_sold_by_platform = defaultdict(set)
+        sku_after_by_platform = defaultdict(set)
+        for component_sku in component_skus:
+            for platform, order_keys in po_sku_sales_orders[po][component_sku].items():
+                sku_sold_by_platform[platform].update(order_keys)
+            for platform, order_keys in po_sku_aftersale_orders.get(po, {}).get(component_sku, {}).items():
+                sku_after_by_platform[platform].update(order_keys)
+        sku_sold_platforms = set(sku_sold_by_platform)
         sku_rate_platforms = sku_sold_platforms & {"amazon", WAYFAIR_PLATFORM}
         sku_platform_metrics = {}
         for platform in sku_sold_platforms:
-            platform_sold = len(po_sku_sales_orders[po][sku][platform])
-            platform_after = len(po_sku_aftersale_orders.get(po, {}).get(sku, {}).get(platform, set()))
+            platform_sold = len(sku_sold_by_platform[platform])
+            platform_after = len(sku_after_by_platform.get(platform, set()))
             sku_platform_metrics[platform] = {"sold_orders": platform_sold,
                                                "aftersale_orders": platform_after,
                                                "rate": platform_after / platform_sold if platform in sku_rate_platforms and platform_sold else None}
-        sku_sold = len(set().union(*(po_sku_sales_orders[po][sku][p]
+        sku_sold = len(set().union(*(sku_sold_by_platform[p]
                                       for p in sku_rate_platforms))) if sku_rate_platforms else 0
-        sku_after = len(set().union(*(po_sku_aftersale_orders.get(po, {}).get(sku, {}).get(p, set())
+        sku_after = len(set().union(*(sku_after_by_platform.get(p, set())
                                        for p in sku_rate_platforms))) if sku_rate_platforms else 0
-        sku_other_sold = len(set().union(*(po_sku_sales_orders[po][sku][p]
+        sku_other_sold = len(set().union(*(sku_sold_by_platform[p]
                                             for p in sku_sold_platforms - sku_rate_platforms))) if sku_sold_platforms - sku_rate_platforms else 0
         result_rows.append({"receiving_code": code, "po": po or "未对应",
             "po_status": "待确认" if po in SPECIAL_POS else ("已对应" if po else "未对应"),
-            "product_sku": sku,
+            "product_sku": canonical_sku,
             "inbound_qty": inbound_qty,
             "po_sku_inbound_qty": (po_sku_inbound_qty.get((po, sku.casefold()))
                                    if po_sku_inbound_qty is not None else None),
@@ -1382,6 +1417,14 @@ def _build_live_snapshot(app_id: str, app_secret: str,
                                          po_inbound_qty=po_inbound_qty,
                                          shipment_pos=shipment_pos,
                                          wayfair_sales_order_numbers=wayfair_sales_order_numbers)
+    sku_names = _optional_sku_display_names(token)
+    for dashboard in (default_view, estimated_view):
+        _attach_sku_display_names(dashboard, sku_names)
+    visible_skus = {_text(row.get("product_sku")) for row in default_view.get("batches", [])}
+    diagnostics["sku_pairing"] = {
+        "matched_skus": len(visible_skus & sku_names.keys()),
+        "unmatched_skus": len(visible_skus - sku_names.keys()),
+    }
     if progress is not None:
         progress.check_deadline()
     generated_at = datetime.now(TAIPEI).isoformat(timespec="seconds")

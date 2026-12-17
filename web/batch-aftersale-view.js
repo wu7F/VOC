@@ -3,6 +3,16 @@
     return (Number(row.attributed) || 0) + (Number(row.pending_estimate) || 0);
   }
 
+  function formatSkuLabel(sku, displayName) {
+    const code = String(sku || '');
+    const name = String(displayName || '').trim();
+    return name && name !== code ? `${name}（${code}）` : code;
+  }
+
+  function skuSearchText(row) {
+    return `${row.receiving_code || ''} ${row.po || ''} ${row.product_sku || ''} ${row.display_name || ''}`.toLowerCase();
+  }
+
   function sortAfterSaleRows(rows) {
     return rows.slice().sort((a, b) => {
       const aSales = Number(a.shipped_qty) || 0;
@@ -78,7 +88,7 @@
     const grouped = new Map();
     for (const row of rows) {
       const sku = String(row.product_sku || '');
-      const group = grouped.get(sku) || {product_sku: sku, batches: [], sold_orders: 0,
+      const group = grouped.get(sku) || {product_sku: sku, display_name: row.display_name || '', batches: [], sold_orders: 0,
         aftersale_orders: 0, other_platform_sold_orders: 0, platform_metrics: {}};
       if (group.batches.some(batch => batch.po === row.po)) continue;
       group.batches.push({...row});
@@ -109,7 +119,7 @@
       (b.metric.after || 0) - (a.metric.after || 0) || a.product_sku.localeCompare(b.product_sku, 'zh-CN'));
   }
 
-  const api = {sortAfterSaleRows, rowsForPo, rowsForSku, skuMetrics, sortSkuBatches,
+  const api = {sortAfterSaleRows, rowsForPo, rowsForSku, formatSkuLabel, skuSearchText, skuMetrics, sortSkuBatches,
     groupRowsBySku, inboundTotalForPo, aftersaleCount};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.BatchAftersaleView = api;

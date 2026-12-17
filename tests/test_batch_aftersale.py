@@ -603,6 +603,43 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual(result["diagnostics"]["outbound_order_unmatched_rows"], 1)
         self.assertEqual(result["diagnostics"]["outbound_order_unmatched_distinct_ref_no"], 1)
 
+    def test_pairing_name_lookup_is_optional_and_only_decorates_sku(self):
+        dashboard = {"batches": [{"product_sku": "SKU-1", "sold_orders": 4, "aftersale_orders": 1},
+                                 {"product_sku": "SKU-2", "sold_orders": 2, "aftersale_orders": 0}]}
+        with patch.object(batch_aftersale.bitable_board, "fetch_pairing", return_value=({
+                "SKU-1": {"display_name": "中文产品"}, "SKU-2": {"display_name": ""}}, 2, 1)):
+            names = batch_aftersale._optional_sku_display_names("token")
+        batch_aftersale._attach_sku_display_names(dashboard, names)
+        self.assertEqual([row["display_name"] for row in dashboard["batches"]], ["中文产品", ""])
+        self.assertEqual([(row["sold_orders"], row["aftersale_orders"]) for row in dashboard["batches"]],
+                         [(4, 1), (2, 0)])
+
+        with patch.object(batch_aftersale.bitable_board, "fetch_pairing", side_effect=RuntimeError("unavailable")):
+            self.assertEqual(batch_aftersale._optional_sku_display_names("token"), {})
+
+    def test_component_alias_orders_are_union_deduplicated_per_po(self):
+        canonical, component = "LAYJMZPG02CR-2L", "LAYJMZPG02CR-2R"
+        orders = [
+            {"订单号": "O1", "warehouse_order_code": "W1", "销售SKU": canonical,
+             "平台": "amazon", "数据日期": "2026-08-02"},
+            {"订单号": "O1", "warehouse_order_code": "W2", "销售SKU": component,
+             "平台": "amazon", "数据日期": "2026-08-02"},
+        ]
+        logs = [
+            {"application_code": "订单签出", "ref_no": woc, "receiving_code": receipt,
+             "product_barcode": sku, "ibl_quantity_change": "-1", "数据日期": "2026-08-02"}
+            for woc, receipt, sku in (("W1", "R1", canonical), ("W2", "R2", component))
+        ]
+        aftersales = [{"订单号": "O1", "售后日期": "2026-08-03", "SKU": component,
+                       "来源表": "amazon_1"}]
+        result = build_sku_dashboard(orders, logs, aftersales, {"R1": "PO-1", "R2": "PO-1"},
+                                     shipment_pos={"PO-1"})
+        self.assertEqual({row["product_sku"] for row in result["batches"]}, {canonical})
+        self.assertEqual({row["sku_sold_orders"] for row in result["batches"]}, {1})
+        self.assertEqual({row["sku_aftersale_orders"] for row in result["batches"]}, {1})
+        self.assertEqual(result["batches"][0]["sold_orders"], 1)
+        self.assertEqual(result["batches"][0]["aftersale_orders"], 1)
+
     def test_bitable_aftersale_reader_validates_order_field_and_drops_other_fields(self):
         from server import bitable_board
         payload = {"data": {"items": [

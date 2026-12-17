@@ -24,7 +24,7 @@
   function filtered() {
     const q = $('#search').value.trim().toLowerCase();
     const rows = data.batches.filter(b => monthFiltered(b) &&
-      (!q || `${b.receiving_code} ${b.po} ${b.product_sku}`.toLowerCase().includes(q)) &&
+      (!q || view.skuSearchText(b).includes(q)) &&
       (filterPlatform() === 'all' || (viewMode === 'sku' ? skuMetric(b).sold : poMetrics(b).sold) > 0) &&
       (!highOnly || ((viewMode === 'sku' ? skuMetric(b).rate : poMetrics(b).rate) ?? 0) > .05));
     return view.sortAfterSaleRows(rows);
@@ -37,7 +37,7 @@
   function rowHtml(b) {
     const metric = poMetrics(b);
     const otherHint = filterPlatform() === 'all' && b.other_platform_sold_orders ? ` <small>（其他平台 ${num(b.other_platform_sold_orders)}）</small>` : '';
-    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(metric.sold)}${otherHint}</td><td>${metric.after == null ? '—' : num(metric.after)}</td><td class="rate ${(metric.rate ?? 0) > .05 ? 'high' : ''}">${rate(metric.rate)}</td></tr>`;
+    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(view.formatSkuLabel(b.product_sku, b.display_name))}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(metric.sold)}${otherHint}</td><td>${metric.after == null ? '—' : num(metric.after)}</td><td class="rate ${(metric.rate ?? 0) > .05 ? 'high' : ''}">${rate(metric.rate)}</td></tr>`;
   }
   function skuMetric(b) {
     return view.skuMetrics(b, filterPlatform());
@@ -56,13 +56,13 @@
     const metric = group.metric;
     const other = filterPlatform() === 'all' && group.other_platform_sold_orders
       ? ` <small>（其他平台 ${num(group.other_platform_sold_orders)}）</small>` : '';
-    return `<tr data-sku-group="${esc(group.product_sku)}"><td><button type="button" class="sku-toggle" data-sku="${esc(group.product_sku)}" aria-expanded="${expandedSku === group.product_sku}">${esc(group.product_sku)} · ${group.batches.length} 个 PO</button></td><td>${num(metric.sold)}${other}</td><td>${metric.after == null ? '—' : num(metric.after)}</td><td class="rate">${rate(metric.rate)}</td></tr>`;
+    return `<tr data-sku-group="${esc(group.product_sku)}"><td><button type="button" class="sku-toggle" data-sku="${esc(group.product_sku)}" aria-expanded="${expandedSku === group.product_sku}">${esc(view.formatSkuLabel(group.product_sku, group.display_name))} · ${group.batches.length} 个 PO</button></td><td>${num(metric.sold)}${other}</td><td>${metric.after == null ? '—' : num(metric.after)}</td><td class="rate">${rate(metric.rate)}</td></tr>`;
   }
   function poSkuDetailsHtml(po) {
     const skuRows = view.rowsForPo(data.batches, po);
     const poInboundTotal = view.inboundTotalForPo(data.batches, po);
     const aftersaleLabel = $('#estimate').checked ? '售后数量（含估算）' : '售后数量';
-    return `<tr class="po-sku-details"><td colspan="7"><div class="sku-detail-wrap"><strong>${esc(po)} 下的 SKU 明细 · 入库总数 ${poInboundTotal == null ? '—' : num(poInboundTotal)}</strong><table class="sku-detail"><thead><tr><th>产品 SKU</th><th>入库数量</th><th>销售数量</th><th>${aftersaleLabel}</th><th>售后率</th></tr></thead><tbody>${skuRows.map(s => `<tr><td>${esc(s.product_sku)}</td><td>${s.inbound_qty == null ? '—' : num(s.inbound_qty)}</td><td>${num(s.shipped_qty)}</td><td>${num(view.aftersaleCount(s))}${s.pending_count ? ` <small>（另有 ${num(s.pending_count)} 待分摊）</small>` : ''}</td><td>${rate(s.rate)}</td></tr>`).join('')}</tbody></table></div></td></tr>`;
+    return `<tr class="po-sku-details"><td colspan="7"><div class="sku-detail-wrap"><strong>${esc(po)} 下的 SKU 明细 · 入库总数 ${poInboundTotal == null ? '—' : num(poInboundTotal)}</strong><table class="sku-detail"><thead><tr><th>产品 SKU</th><th>入库数量</th><th>销售数量</th><th>${aftersaleLabel}</th><th>售后率</th></tr></thead><tbody>${skuRows.map(s => `<tr><td>${esc(view.formatSkuLabel(s.product_sku, s.display_name))}</td><td>${s.inbound_qty == null ? '—' : num(s.inbound_qty)}</td><td>${num(s.shipped_qty)}</td><td>${num(view.aftersaleCount(s))}${s.pending_count ? ` <small>（另有 ${num(s.pending_count)} 待分摊）</small>` : ''}</td><td>${rate(s.rate)}</td></tr>`).join('')}</tbody></table></div></td></tr>`;
   }
   function render() {
     const rows = filtered();

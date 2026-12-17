@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {sortAfterSaleRows, rowsForPo, rowsForSku, skuMetrics, sortSkuBatches,
+const {sortAfterSaleRows, rowsForPo, rowsForSku, formatSkuLabel, skuSearchText, skuMetrics, sortSkuBatches,
   groupRowsBySku, inboundTotalForPo, aftersaleCount} = require('../web/batch-aftersale-view.js');
 
 const rows = [
@@ -22,6 +22,10 @@ assert.equal(poRows[0].inbound_qty, 20, 'SKU detail uses PO+SKU inbound sum acro
 assert.equal(inboundTotalForPo(rows, 'P1'), 50, 'PO title shows the PO E-column quantity total');
 assert.equal(aftersaleCount(rows[4]), 2);
 assert.equal(rows[0].product_sku, 'S1', 'sorting must not mutate the source rows');
+assert.equal(formatSkuLabel('SKU-1', '中文产品'), '中文产品（SKU-1）');
+assert.equal(formatSkuLabel('SKU-2', ''), 'SKU-2');
+assert.equal(formatSkuLabel('SKU-3', 'SKU-3'), 'SKU-3');
+assert(skuSearchText({product_sku: 'SKU-1', display_name: '中文产品'}).includes('中文产品'));
 
 const poSkuRows = [
   {po: 'P1', product_sku: 'S1', sku_sold_orders: 2, sku_aftersale_orders: 1, sku_rate: 0.5,
