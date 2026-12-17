@@ -947,6 +947,18 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
 
     # Restrict numerator candidates to SKU rows with actual outbound quantity.
     rows = {key: agg for key, agg in rows.items() if agg["shipped_qty"] > 0}
+    # Count distinct platform/order pairs per PO, rather than shipment units.
+    # A shipment may point to multiple receiving codes; each PO still gets the
+    # order once, as specified for orders shipped from multiple POs.
+    po_sales_orders = defaultdict(lambda: defaultdict(set))
+    woc_to_order_keys = defaultdict(set)
+    for order_key, wocs in order_to_woc.items():
+        for woc in wocs:
+            woc_to_order_keys[woc].add(order_key)
+            for receipt, _sku in woc_to_keys.get(woc, set()):
+                po = _text(po_by_receipt.get(receipt))
+                if po:
+                    po_sales_orders[po][order_key[0]].add(order_key)
     events, event_candidates, pending, unassigned, assigned = [], [], 0, 0, 0
     wayfair_sales_order_numbers = {_text(value) for value in (wayfair_sales_order_numbers or set())
                                    if _text(value)}
@@ -978,6 +990,8 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
         event = {"date": event_date, "month": event_date[:7],
                  "sku": _text(row.get("易仓sku")) or _text(row.get("SKU")),
                  "candidate_count": len(candidates)}
+        # Carry the source identity only while aggregating; it is never returned.
+        event["_order_key"] = (source_platform, order_no)
         if len(candidates) == 1:
             key = next(iter(candidates))
             rows[key]["attributed"] += 1
@@ -1006,6 +1020,15 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
         event_candidates.append(candidates)
 
     result_rows = []
+    po_aftersale_orders = defaultdict(lambda: defaultdict(set))
+    for event, candidates in zip(events, event_candidates):
+        order_key = event.get("_order_key")
+        if order_key:
+            for receipt, _sku in candidates:
+                po = _text(po_by_receipt.get(receipt))
+                if po:
+                    po_aftersale_orders[po][order_key[0]].add(order_key)
+        event.pop("_order_key", None)
     for (code, sku), agg in rows.items():
         po = _text(po_by_receipt.get(code))
         po_receipt_sku_key = (po, code, sku.casefold())
@@ -1014,6 +1037,15 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
         numerator = agg["attributed"] + (agg["estimate_count"] if estimate else 0)
         inbound_qty = (po_receipt_sku_inbound_qty[po_receipt_sku_key]
                        if inbound_match else None)
+        po_platforms = set(po_sales_orders.get(po, {}))
+        platform_metrics = {}
+        for platform in po_platforms:
+            sold = len(po_sales_orders[po][platform])
+            after = len(po_aftersale_orders.get(po, {}).get(platform, set()))
+            platform_metrics[platform] = {"sold_orders": sold, "aftersale_orders": after,
+                                          "rate": after / sold if sold else None}
+        sold_total = len(set().union(*po_sales_orders.get(po, {}).values())) if po_platforms else 0
+        after_total = len(set().union(*po_aftersale_orders.get(po, {}).values())) if po_aftersale_orders.get(po) else 0
         result_rows.append({"receiving_code": code, "po": po or "未对应",
             "po_status": "待确认" if po in SPECIAL_POS else ("已对应" if po else "未对应"),
             "product_sku": sku,
@@ -1023,6 +1055,9 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             "po_inbound_total_qty": (po_inbound_qty.get(po)
                                      if po_inbound_qty is not None else None),
             "shipped_qty": agg["shipped_qty"], "attributed": agg["attributed"],
+            "sold_orders": sold_total, "aftersale_orders": after_total,
+            "rate": after_total / sold_total if sold_total else None,
+            "platform_metrics": platform_metrics,
             "pending_count": agg["pending_count"],
             "pending_estimate": agg["estimate_count"] if estimate else 0,
             "rate": numerator / agg["shipped_qty"] if agg["shipped_qty"] else None,

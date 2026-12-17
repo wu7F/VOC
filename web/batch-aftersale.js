@@ -7,11 +7,26 @@
   const rate = v => v == null ? '—' : `${(v * 100).toFixed(2)}%`;
   const view = window.BatchAftersaleView;
   const filterMonth = () => $('#month').value;
+  const filterPlatform = () => $('#platform').value;
+  function poMetrics(b) {
+    const selectedPlatform = filterPlatform();
+    if (selectedPlatform === 'all') return {sold: b.sold_orders || 0, after: b.aftersale_orders || 0, rate: b.sold_orders ? b.aftersale_orders / b.sold_orders : null};
+    const metrics = b.platform_metrics || {};
+    if (selectedPlatform === 'other') {
+      const entries = Object.entries(metrics).filter(([p]) => !['amazon', 'wayfairnew'].includes(p));
+      const sold = entries.reduce((n, [,m]) => n + Number(m.sold_orders || 0), 0);
+      const after = entries.reduce((n, [,m]) => n + Number(m.aftersale_orders || 0), 0);
+      return {sold, after, rate: sold ? after / sold : null};
+    }
+    const m = metrics[selectedPlatform] || {};
+    return {sold: Number(m.sold_orders || 0), after: Number(m.aftersale_orders || 0), rate: m.rate ?? null};
+  }
   function monthFiltered(b) { return filterMonth() === 'all' || b.monthly.some(m => m.month === filterMonth() && m.count > 0) || b.pending_monthly.some(m => m.month === filterMonth() && m.count > 0); }
   function filtered() {
     const q = $('#search').value.trim().toLowerCase();
     const rows = data.batches.filter(b => monthFiltered(b) &&
-      (!q || `${b.receiving_code} ${b.po} ${b.product_sku}`.toLowerCase().includes(q)) && (!highOnly || (b.rate ?? 0) > .05));
+      (!q || `${b.receiving_code} ${b.po} ${b.product_sku}`.toLowerCase().includes(q)) &&
+      (filterPlatform() === 'all' || poMetrics(b).sold > 0) && (!highOnly || (poMetrics(b).rate ?? 0) > .05));
     return view.sortAfterSaleRows(rows);
   }
   function poCell(b) {
@@ -20,7 +35,8 @@
     return `${flag} ${esc(b.po)} <button type="button" class="sku-toggle" data-po="${esc(b.po)}" aria-expanded="${expandedPo === b.po}">${num(b.po_sku_count)} SKU</button>`;
   }
   function rowHtml(b) {
-    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(b.shipped_qty)}</td><td>${num(view.aftersaleCount(b))}${b.pending_count ? ` <span class="badge estimate">另有 ${num(b.pending_count)} 待分摊</span>` : ''}${b.pending_estimate ? ` <span class="badge estimate">估算 ${num(b.pending_estimate)}</span>` : ''}</td><td class="rate ${(b.rate ?? 0) > .05 ? 'high' : ''}">${rate(b.rate)}</td></tr>`;
+    const metric = poMetrics(b);
+    return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(metric.sold)}</td><td>${num(metric.after)}</td><td class="rate ${(metric.rate ?? 0) > .05 ? 'high' : ''}">${rate(metric.rate)}</td></tr>`;
   }
   function poSkuDetailsHtml(po) {
     const skuRows = view.rowsForPo(data.batches, po);
@@ -144,7 +160,8 @@
       $('#sourceStatus').textContent = '更新失败';
     }
   }
-  ['month','search'].forEach(id => $(`#${id}`).addEventListener('input', () => { page = 0; render(); }));
+  ['month','search','platform'].forEach(id => $(`#${id}`).addEventListener('input', () => { page = 0; render(); }));
+  $('#platform').addEventListener('change', () => { page = 0; render(); });
   $('#estimate').onchange = () => { page = 0; loadSaved(); };
   $('#high').onclick = () => { highOnly = !highOnly; page = 0; $('#high').classList.toggle('on', highOnly); render(); };
   $('#prev').onclick = () => { page = Math.max(0, page - 1); render(); };

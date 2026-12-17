@@ -551,6 +551,33 @@ class BatchAftersaleTests(unittest.TestCase):
         quantities = {row["receiving_code"]: row["inbound_qty"] for row in result["batches"]}
         self.assertEqual(quantities, {"R11111111": 11, "R22222222": 22, "R33333333": None})
 
+    def test_po_order_metrics_deduplicate_orders_and_separate_platforms(self):
+        orders = [
+            {"订单号": "SAME", "warehouse_order_code": "WA1", "销售SKU": "S1", "平台": "amazon", "数据日期": "2026-08-02"},
+            {"订单号": "SAME", "warehouse_order_code": "WA2", "销售SKU": "S1", "平台": "amazon", "数据日期": "2026-08-02"},
+            {"订单号": "SAME", "warehouse_order_code": "WW", "销售SKU": "S1", "平台": "wayfairnew", "数据日期": "2026-08-02"},
+            {"订单号": "A2", "warehouse_order_code": "WA3", "销售SKU": "S1", "平台": "amazon", "数据日期": "2026-08-02"},
+        ]
+        logs = [
+            {"application_code": "订单签出", "ref_no": woc, "receiving_code": receipt,
+             "product_barcode": "S1", "ibl_quantity_change": "-1", "数据日期": "2026-08-02"}
+            for woc, receipt in (("WA1", "RA1"), ("WA2", "RA2"), ("WA3", "RA3"), ("WW", "RW"))
+        ]
+        aftersales = [
+            {"订单号": "SAME", "售后日期": "2026-08-03", "SKU": "S1", "来源表": "amazon_1"},
+            {"订单号": "SAME", "售后日期": "2026-08-04", "SKU": "S1", "来源表": "amazon_2"},
+            {"订单号": "SAME", "售后日期": "2026-08-03", "SKU": "S1", "来源表": "wayfair"},
+        ]
+        result = build_sku_dashboard(orders, logs, aftersales,
+            {"RA1": "PO-A", "RA2": "PO-B", "RA3": "PO-A", "RW": "PO-W"},
+            shipment_pos={"PO-A", "PO-B", "PO-W"},
+            wayfair_sales_order_numbers={"SAME"})
+        by_receipt = {row["receiving_code"]: row for row in result["batches"]}
+        self.assertEqual(by_receipt["RA1"]["platform_metrics"]["amazon"],
+                         {"sold_orders": 2, "aftersale_orders": 1, "rate": 0.5})
+        self.assertEqual(by_receipt["RA2"]["platform_metrics"]["amazon"]["sold_orders"], 1)
+        self.assertEqual(by_receipt["RW"]["platform_metrics"]["wayfairnew"]["aftersale_orders"], 1)
+
     def test_bitable_aftersale_reader_validates_order_field_and_drops_other_fields(self):
         from server import bitable_board
         payload = {"data": {"items": [
