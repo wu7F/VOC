@@ -43,15 +43,6 @@ def _text(value) -> str:
     return ""
 
 
-def _source_detail(value) -> str:
-    """Keep source text verbatim; use the fallback only for empty/blank values."""
-    if isinstance(value, str):
-        return value if value.strip() else "未注明 / Unspecified"
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return str(value)
-    return "未注明 / Unspecified"
-
-
 def _sales_sku_and_quantity(fields):
     """Read an explicit trailing *N marker from SKU or order amount."""
     raw_sku = _text(fields.get("SKU"))
@@ -139,7 +130,7 @@ def _empty(fetched_at, message, diagnostics=None):
         "stale": False,
         "months": [],
         "teams": [],
-        "independent": {"total": None, "sku_month": [], "reasons": {"field_items": [], "detail_items": []}},
+        "independent": {"total": None, "sku_month": [], "reasons": {"field_items": []}},
         "diagnostics": list(diagnostics or []),
     }
 
@@ -163,14 +154,13 @@ def _build(token, app_id, app_secret, now, http=None):
             token, SALES_TABLE, {"SKU": 1, "订单时间": 5}, http)
         returns, return_pages = _read(
             token, AFTERSALE_TABLE,
-            {"SKU": 1, "订单时间": 5, REASON_FIELD: 1, DETAIL_FIELD: 1}, http)
+            {"SKU": 1, "订单时间": 5, REASON_FIELD: 1}, http)
     except (BoardError, Exception) as exc:
         return _empty(fetched_at, "独立站源表读取失败：%s" % str(exc)[:180])
 
     sales_counts = defaultdict(int)
     return_counts = defaultdict(int)
     reasons = defaultdict(int)
-    reason_details = defaultdict(int)
     sales_skus = set()
     invalid_sales = {"missing_sku": 0, "missing_date": 0}
     invalid_returns = {"missing_sku": 0, "missing_date": 0}
@@ -217,10 +207,8 @@ def _build(token, app_id, app_secret, now, http=None):
         return_counts[(sku, month)] += 1
         sales_skus.add(sku)
         valid_months.add(month)
-        detail = _source_detail(fields.get(DETAIL_FIELD))
         for label in split_reasons(fields.get(REASON_FIELD)):
             reasons[(sku, month, label)] += 1
-            reason_details[(sku, month, label, detail)] += 1
 
     if not valid_months:
         diagnostics.append({"level": "warning", "code": "no_valid_rows", "message": "没有可按 SKU 和订单时间统计的独立站记录。"})
@@ -287,30 +275,6 @@ def _build(token, app_id, app_secret, now, http=None):
                              "category": label, "count": count,
                              "share": round(count * 100.0 / all_subtotal, 4) if all_subtotal else None})
 
-    detail_items = []
-    def append_detail_scope(output_sku, output_month, predicate):
-        scoped = defaultdict(int)
-        for (source_sku, source_month, category, detail), count in reason_details.items():
-            if predicate(source_sku, source_month):
-                scoped[(category, detail)] += count
-        category_totals = defaultdict(int)
-        for (category, _detail), count in scoped.items():
-            category_totals[category] += count
-        for (category, detail), count in sorted(scoped.items()):
-            parent_count = category_totals[category]
-            detail_items.append({"sku": output_sku, "month": output_month,
-                                 "category": category, "subcategory": detail,
-                                 "count": count,
-                                 "share": round(count * 100.0 / parent_count, 4) if parent_count else None})
-
-    for sku, month in sorted({(source_sku, source_month) for source_sku, source_month, _category, _detail in reason_details}):
-        append_detail_scope(sku, month, lambda source_sku, source_month, s=sku, m=month:
-                            source_sku == s and source_month == m)
-    for month in sorted({source_month for _source_sku, source_month, _category, _detail in reason_details}):
-        append_detail_scope("全部 SKU", month, lambda _source_sku, source_month, m=month: source_month == m)
-    if reason_details:
-        append_detail_scope("全部 SKU", "全部月份", lambda _source_sku, _source_month: True)
-
     invalid_counts = {
         "sales_invalid_rows": invalid_sales_rows,
         "sales_missing_sku": invalid_sales["missing_sku"],
@@ -352,9 +316,7 @@ def _build(token, app_id, app_secret, now, http=None):
                    "unpaired_skus": [], "unpaired": {"known_qty": 0, "has_unknown": False, "skus": []}}],
         "independent": {"total": total, "sku_month": sku_month,
                         "reasons": {"connected": True, "field_items": reason_items,
-                                    "detail_items": detail_items,
-                                    "field_name": REASON_FIELD,
-                                    "detail_field_name": DETAIL_FIELD}},
+                                    "field_name": REASON_FIELD}},
         "diagnostics": diagnostics,
     }
 

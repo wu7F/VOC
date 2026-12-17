@@ -1297,8 +1297,6 @@
     var skuRows = Array.isArray(data.sku_month) ? data.sku_month : [];
     var reasons = data.reasons && Array.isArray(data.reasons.field_items)
       ? data.reasons.field_items : [];
-    var reasonDetails = data.reasons && Array.isArray(data.reasons.detail_items)
-      ? data.reasons.detail_items : [];
     var totalSales = 0, totalReturns = 0;
     months.forEach(function (month) {
       var cell = totals[month] || {};
@@ -1395,27 +1393,6 @@
       h += '<p class="nac">暂无可归因的售后原因。</p>';
     } else {
       h += renderReasonPieAndPrimaryTableHtml(reasonRows, selectedSku ? selectedSku + ' 当月原因' : '全部 SKU 当月原因');
-      var detailScopeSku = selectedSku || '全部 SKU';
-      var detailScopeMonth = selectedMonth || '全部月份';
-      var scopedDetails = reasonDetails.filter(function (item) {
-        return item && item.sku === detailScopeSku && item.month === detailScopeMonth;
-      });
-      h += '<div class="reason-secondary"><h4>二级原因明细 / Raw detail</h4>' +
-        '<p>原文按原样显示；相同文字合并计数。 / Source text is shown verbatim; identical text is grouped.</p>' +
-        '<div class="reason-secondary-list">' + reasonRows.map(function (parent) {
-          var children = scopedDetails.filter(function (item) { return item.category === parent.category; });
-          var title = '<h5>' + esc(parent.category) + '（' + fmtUnits(parent.count) + ' 条 · ' + fmtRate(parent.share) + '）</h5>';
-          if (!children.length) return '<details class="reason-child"><summary>' + title +
-            '</summary><p class="nac">未注明 / Unspecified</p></details>';
-          return '<details class="reason-child"><summary>' + title + '</summary>' +
-            '<div class="reason-child-table-wrap"><table class="reason-table reason-child-table">' +
-            '<thead><tr><th>原文 / Original text</th><th>数量 / Count</th><th>占一级类别 / Share</th></tr></thead><tbody>' +
-            children.map(function (child) {
-              var share = typeof child.share === 'number' && isFinite(child.share) ? fmtRate(child.share) : '—';
-              return '<tr><td>' + sourceTextHtml(child.subcategory || '未注明 / Unspecified', 'span') + '</td><td>' + fmtUnits(child.count) +
-                '</td><td>' + share + '</td></tr>';
-            }).join('') + '</tbody></table></div></details>';
-        }).join('') + '</div></div>';
     }
     h += '</div>';
     var independentRateSeries;

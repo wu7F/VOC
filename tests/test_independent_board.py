@@ -38,6 +38,20 @@ class IndependentBoardTests(unittest.TestCase):
         self.assertEqual(independent_board.SALES_TABLE, "tblU582ZjhDZvzO4")
         self.assertEqual(independent_board.AFTERSALE_TABLE, "tblST8zuOCkTaSnD")
 
+    def test_detail_field_is_not_required_or_reported(self):
+        def read(_token, table_id, required, _http):
+            if table_id == independent_board.AFTERSALE_TABLE:
+                self.assertEqual(required, {"SKU": 1, "订单时间": 5,
+                                            independent_board.REASON_FIELD: 1})
+                return [{"fields": {"SKU": "S1", "订单时间": ms(2026, 11, 1),
+                                    independent_board.REASON_FIELD: "破损"}}], 1
+            return SALES, 1
+        with patch.object(independent_board, "_read", side_effect=read):
+            result = independent_board._build("token", "id", "secret", self.now)
+        self.assertTrue(result["ok"])
+        self.assertFalse(any("问题详细描述" in item["message"] for item in result["diagnostics"]))
+        self.assertEqual(result["independent"]["reasons"]["field_name"], independent_board.REASON_FIELD)
+
     def _read(self, _token, table_id, _required, _http):
         if table_id == independent_board.SALES_TABLE:
             return SALES, 1
@@ -62,12 +76,9 @@ class IndependentBoardTests(unittest.TestCase):
         self.assertEqual(sum(item["count"] for item in result["independent"]["reasons"]["field_items"]), 15)
         labels = {item["category"] for item in result["independent"]["reasons"]["field_items"]}
         self.assertEqual(labels, {"缺件", "破损", "包装", "未注明", "功能故障"})
-        details = result["independent"]["reasons"]["detail_items"]
-        grouped = {(item["sku"], item["month"], item["category"], item["subcategory"]): item["count"]
-                   for item in details}
-        self.assertEqual(grouped[("S1", "2026-11", "缺件", "Outer carton crushed.")], 1)
-        self.assertEqual(grouped[("S1", "2026-11", "未注明", "Outer carton crushed.")], 1)
-        self.assertEqual(grouped[("S2", "2026-12", "功能故障", "未注明 / Unspecified")], 1)
+        self.assertNotIn("detail_items", result["independent"]["reasons"])
+        self.assertEqual(result["independent"]["reasons"]["field_name"], "内容要点-文本格式")
+        self.assertIn("功能故障", {item["category"] for item in result["independent"]["reasons"]["field_items"]})
 
     def test_no_sales_month_is_unknown(self):
         sales = [{"fields": {"SKU": "S1", "订单时间": ms(2026, 11, 1)}}]
