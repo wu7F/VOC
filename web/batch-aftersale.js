@@ -1,7 +1,7 @@
 (() => {
   const $ = s => document.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  let data = null, highOnly = false, selected = null, expandedPo = null, page = 0;
+  let data = null, highOnly = false, selected = null, expandedPo = null, expandedSku = null, viewMode = 'po', page = 0;
   const pageSize = 100;
   const num = v => Number(v || 0).toLocaleString('zh-CN', {maximumFractionDigits: 2});
   const rate = v => v == null ? '—' : `${(v * 100).toFixed(2)}%`;
@@ -25,7 +25,8 @@
     const q = $('#search').value.trim().toLowerCase();
     const rows = data.batches.filter(b => monthFiltered(b) &&
       (!q || `${b.receiving_code} ${b.po} ${b.product_sku}`.toLowerCase().includes(q)) &&
-      (filterPlatform() === 'all' || poMetrics(b).sold > 0) && (!highOnly || (poMetrics(b).rate ?? 0) > .05));
+      (filterPlatform() === 'all' || (viewMode === 'sku' ? skuMetric(b).sold : poMetrics(b).sold) > 0) &&
+      (!highOnly || ((viewMode === 'sku' ? skuMetric(b).rate : poMetrics(b).rate) ?? 0) > .05));
     return view.sortAfterSaleRows(rows);
   }
   function poCell(b) {
@@ -38,6 +39,25 @@
     const otherHint = filterPlatform() === 'all' && b.other_platform_sold_orders ? ` <small>（其他平台 ${num(b.other_platform_sold_orders)}）</small>` : '';
     return `<tr data-receipt="${esc(b.receiving_code)}"><td>${poCell(b)}</td><td class="code">${esc(b.receiving_code)}</td><td>${esc(b.product_sku)}</td><td>${b.inbound_qty == null ? '—' : num(b.inbound_qty)}</td><td>${num(metric.sold)}${otherHint}</td><td>${metric.after == null ? '—' : num(metric.after)}</td><td class="rate ${(metric.rate ?? 0) > .05 ? 'high' : ''}">${rate(metric.rate)}</td></tr>`;
   }
+  function skuMetric(b) {
+    return view.skuMetrics(b, filterPlatform());
+  }
+  function skuBatchHtml(batch) {
+    const metric = skuMetric(batch);
+    const other = filterPlatform() === 'all' && metric.other
+      ? ` <small>（其他平台 ${num(metric.other)}）</small>` : '';
+    return `<tr><td>${esc(batch.po || '未对应')}</td><td>${num(metric.sold)}${other}</td><td>${metric.after == null ? '—' : num(metric.after)}</td><td class="rate">${rate(metric.rate)}</td></tr>`;
+  }
+  function skuDetailsHtml(group, rows) {
+    const batches = view.sortSkuBatches(view.rowsForSku(rows, group.product_sku), filterPlatform());
+    return `<tr class="po-sku-details"><td colspan="4"><table class="sku-detail"><thead><tr><th>PO</th><th>销售订单数</th><th>售后订单数</th><th>售后率</th></tr></thead><tbody>${batches.map(skuBatchHtml).join('')}</tbody></table></td></tr>`;
+  }
+  function skuGroupHtml(group) {
+    const metric = group.metric;
+    const other = filterPlatform() === 'all' && group.other_platform_sold_orders
+      ? ` <small>（其他平台 ${num(group.other_platform_sold_orders)}）</small>` : '';
+    return `<tr data-sku-group="${esc(group.product_sku)}"><td><button type="button" class="sku-toggle" data-sku="${esc(group.product_sku)}" aria-expanded="${expandedSku === group.product_sku}">${esc(group.product_sku)} · ${group.batches.length} 个 PO</button></td><td>${num(metric.sold)}${other}</td><td>${metric.after == null ? '—' : num(metric.after)}</td><td class="rate">${rate(metric.rate)}</td></tr>`;
+  }
   function poSkuDetailsHtml(po) {
     const skuRows = view.rowsForPo(data.batches, po);
     const poInboundTotal = view.inboundTotalForPo(data.batches, po);
@@ -46,6 +66,23 @@
   }
   function render() {
     const rows = filtered();
+    if (viewMode === 'sku') {
+      const groups = view.groupRowsBySku(rows, filterPlatform());
+      const pages = Math.max(1, Math.ceil(groups.length / pageSize)); page = Math.min(page, pages - 1);
+      const visible = groups.slice(page * pageSize, (page + 1) * pageSize);
+      $('#viewTitle').textContent = 'SKU 看各批次';
+      const salesLabel = filterPlatform() === 'amazon' ? 'Amazon 销售订单数' :
+        filterPlatform() === 'wayfairnew' ? 'Wayfair 销售订单数' :
+        filterPlatform() === 'other' ? '其他平台销售订单数' : 'Amazon + Wayfair 销售订单数';
+      $('#rows').parentElement.querySelector('thead').innerHTML = `<tr><th>产品 SKU</th><th>${salesLabel}</th><th>售后订单数</th><th>售后率</th></tr>`;
+      $('#rowCount').textContent = `${groups.length.toLocaleString()} 个 SKU`;
+      $('#pageLabel').textContent = `${page + 1} / ${pages}`;
+      $('#prev').disabled = page === 0; $('#next').disabled = page + 1 >= pages;
+      $('#rows').innerHTML = visible.length ? visible.map(group => skuGroupHtml(group) + (expandedSku === group.product_sku ? skuDetailsHtml(group, rows) : '')).join('') : '<tr><td class="empty" colspan="4">没有符合筛选条件的 SKU</td></tr>';
+      return;
+    }
+    $('#viewTitle').textContent = 'PO 看 SKU';
+    $('#rows').parentElement.querySelector('thead').innerHTML = '<tr><th>PO号</th><th>入库单号</th><th>产品SKU</th><th>入库数量</th><th>PO 出售订单数</th><th>PO 售后订单数</th><th>售后率</th></tr>';
     const pages = Math.max(1, Math.ceil(rows.length / pageSize)); page = Math.min(page, pages - 1);
     const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
     $('#rowCount').textContent = `${rows.length.toLocaleString()} 个 PO/SKU 行`;
@@ -165,11 +202,19 @@
   }
   ['month','search','platform'].forEach(id => $(`#${id}`).addEventListener('input', () => { page = 0; render(); }));
   $('#platform').addEventListener('change', () => { page = 0; render(); });
+  $('#viewPo').onclick = () => { viewMode = 'po'; page = 0; expandedSku = null; $('#viewSku').classList.remove('on'); $('#viewPo').classList.add('on'); render(); };
+  $('#viewSku').onclick = () => { viewMode = 'sku'; page = 0; expandedPo = null; $('#viewPo').classList.remove('on'); $('#viewSku').classList.add('on'); render(); };
   $('#estimate').onchange = () => { page = 0; loadSaved(); };
   $('#high').onclick = () => { highOnly = !highOnly; page = 0; $('#high').classList.toggle('on', highOnly); render(); };
   $('#prev').onclick = () => { page = Math.max(0, page - 1); render(); };
   $('#next').onclick = () => { page += 1; render(); };
   $('#rows').addEventListener('click', event => {
+    const skuToggle = event.target.closest('[data-sku]');
+    if (skuToggle) {
+      expandedSku = expandedSku === skuToggle.dataset.sku ? null : skuToggle.dataset.sku;
+      render();
+      return;
+    }
     const toggle = event.target.closest('.sku-toggle');
     if (toggle) {
       event.stopPropagation();

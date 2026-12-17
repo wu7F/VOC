@@ -588,6 +588,18 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual(by_receipt["RA1"]["other_platform_sold_orders"], 1)
         self.assertEqual(by_receipt["RA2"]["platform_metrics"]["amazon"]["sold_orders"], 1)
         self.assertEqual(by_receipt["RW"]["platform_metrics"]["wayfairnew"]["aftersale_orders"], 1)
+        self.assertEqual(by_receipt["RA1"]["sku_sold_orders"], 2)
+        self.assertEqual(by_receipt["RA1"]["sku_aftersale_orders"], 1)
+        self.assertEqual(by_receipt["RA1"]["sku_rate"], 0.5)
+        self.assertEqual(by_receipt["RA1"]["sku_rate"],
+                         by_receipt["RA1"]["sku_aftersale_orders"] / by_receipt["RA1"]["sku_sold_orders"])
+        self.assertEqual(by_receipt["RA1"]["sku_other_platform_sold_orders"], 1)
+        self.assertEqual(by_receipt["RA2"]["sku_sold_orders"], 1)
+        self.assertEqual(by_receipt["RA2"]["sku_aftersale_orders"], 1)
+        self.assertEqual(by_receipt["RW"]["sku_sold_orders"], 1)
+        self.assertEqual(by_receipt["RW"]["sku_aftersale_orders"], 1)
+        self.assertEqual(by_receipt["RA1"]["sku_sold_orders"] + by_receipt["RA2"]["sku_sold_orders"], 3,
+                         "per-PO SKU counts reconcile to the distinct PO-level orders across both views")
         self.assertEqual(result["diagnostics"]["outbound_order_unmatched_rows"], 1)
         self.assertEqual(result["diagnostics"]["outbound_order_unmatched_distinct_ref_no"], 1)
 

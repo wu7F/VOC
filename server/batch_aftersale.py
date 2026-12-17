@@ -951,6 +951,7 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
     # A shipment may point to multiple receiving codes; each PO still gets the
     # order once, as specified for orders shipped from multiple POs.
     po_sales_orders = defaultdict(lambda: defaultdict(set))
+    po_sku_sales_orders = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
     woc_to_order_keys = defaultdict(set)
     for order_key, wocs in order_to_woc.items():
         for woc in wocs:
@@ -959,6 +960,7 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
                 po = _text(po_by_receipt.get(receipt))
                 if po:
                     po_sales_orders[po][order_key[0]].add(order_key)
+                    po_sku_sales_orders[po][_sku][order_key[0]].add(order_key)
     known_warehouse_orders = set(woc_to_order_keys)
     unmatched_outbound_refs = set()
     unmatched_outbound_rows = 0
@@ -1033,6 +1035,7 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
 
     result_rows = []
     po_aftersale_orders = defaultdict(lambda: defaultdict(set))
+    po_sku_aftersale_orders = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
     for event, candidates in zip(events, event_candidates):
         order_key = event.get("_order_key")
         if order_key:
@@ -1040,6 +1043,7 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
                 po = _text(po_by_receipt.get(receipt))
                 if po:
                     po_aftersale_orders[po][order_key[0]].add(order_key)
+                    po_sku_aftersale_orders[po][_sku][order_key[0]].add(order_key)
         event.pop("_order_key", None)
     for (code, sku), agg in rows.items():
         po = _text(po_by_receipt.get(code))
@@ -1062,6 +1066,21 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
                                         for p in rate_platforms))) if rate_platforms else 0
         other_platform_sold = len(set().union(*(po_sales_orders[po][p]
                                                   for p in po_platforms - rate_platforms))) if po_platforms - rate_platforms else 0
+        sku_sold_platforms = set(po_sku_sales_orders.get(po, {}).get(sku, {}))
+        sku_rate_platforms = sku_sold_platforms & {"amazon", WAYFAIR_PLATFORM}
+        sku_platform_metrics = {}
+        for platform in sku_sold_platforms:
+            platform_sold = len(po_sku_sales_orders[po][sku][platform])
+            platform_after = len(po_sku_aftersale_orders.get(po, {}).get(sku, {}).get(platform, set()))
+            sku_platform_metrics[platform] = {"sold_orders": platform_sold,
+                                               "aftersale_orders": platform_after,
+                                               "rate": platform_after / platform_sold if platform in sku_rate_platforms and platform_sold else None}
+        sku_sold = len(set().union(*(po_sku_sales_orders[po][sku][p]
+                                      for p in sku_rate_platforms))) if sku_rate_platforms else 0
+        sku_after = len(set().union(*(po_sku_aftersale_orders.get(po, {}).get(sku, {}).get(p, set())
+                                       for p in sku_rate_platforms))) if sku_rate_platforms else 0
+        sku_other_sold = len(set().union(*(po_sku_sales_orders[po][sku][p]
+                                            for p in sku_sold_platforms - sku_rate_platforms))) if sku_sold_platforms - sku_rate_platforms else 0
         result_rows.append({"receiving_code": code, "po": po or "未对应",
             "po_status": "待确认" if po in SPECIAL_POS else ("已对应" if po else "未对应"),
             "product_sku": sku,
@@ -1074,6 +1093,10 @@ def build_sku_dashboard(orders: list[dict], logs: list[dict], aftersales: list[d
             "sold_orders": sold_total, "aftersale_orders": after_total,
             "rate": after_total / sold_total if sold_total else None,
             "other_platform_sold_orders": other_platform_sold,
+            "sku_sold_orders": sku_sold, "sku_aftersale_orders": sku_after,
+            "sku_rate": sku_after / sku_sold if sku_sold else None,
+            "sku_other_platform_sold_orders": sku_other_sold,
+            "sku_platform_metrics": sku_platform_metrics,
             "platform_metrics": platform_metrics,
             "pending_count": agg["pending_count"],
             "pending_estimate": agg["estimate_count"] if estimate else 0,
