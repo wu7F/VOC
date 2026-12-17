@@ -1,5 +1,17 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const b = require('../web/board.js');
+
+const redirects = [];
+assert.equal(b.redirectStandaloneBoard({top: null, self: null,
+  location: {pathname: '/board', replace: value => redirects.push(value)}}), true);
+assert.deepEqual(redirects, ['/#board'], 'standalone /board goes to the main app board view');
+assert.equal(b.redirectStandaloneBoard({top: {}, self: {},
+  location: {pathname: '/board', replace: value => redirects.push(value)}}), false,
+  'the embedded board must stay on /board');
+assert.equal(b.redirectStandaloneBoard({top: null, self: null,
+  location: {pathname: '/another-path', replace: value => redirects.push(value)}}), false);
+assert(fs.readFileSync(require.resolve('../web/batch-aftersale.html'), 'utf8').includes('href="/#board">售后看板</a>'));
 
 function baseSnapshot() {
   return {

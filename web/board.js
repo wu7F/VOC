@@ -1,6 +1,14 @@
 (function () {
   'use strict';
 
+  function redirectStandaloneBoard(win) {
+    if (!win || win.top !== win.self || !win.location || win.location.pathname !== '/board') return false;
+    win.location.replace('/#board');
+    return true;
+  }
+
+  if (typeof window !== 'undefined' && redirectStandaloneBoard(window)) return;
+
   function fmtUnits(v) {
     if (v === null || v === undefined || v === '') return '—';
     var n = Number(v);
@@ -2679,7 +2687,8 @@
       aggregateProductReasons: aggregateProductReasons,
       renderProductReasonTooltipHtml: renderProductReasonTooltipHtml,
       aggregateAmazonSkuMonths: aggregateAmazonSkuMonths,
-      renderAmazonMonthDetailHtml: renderAmazonMonthDetailHtml
+      renderAmazonMonthDetailHtml: renderAmazonMonthDetailHtml,
+      redirectStandaloneBoard: redirectStandaloneBoard
     };
   }
 })();
