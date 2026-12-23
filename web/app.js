@@ -546,7 +546,7 @@ const NAV_ITEMS = [
   { id: 'prod', label: '产品VOC', short: '产品VOC', ic: 'prod' },
   { id: 'amazon', label: 'Amazon 概览', short: 'Amazon', ic: 'amazon' },
   { id: 'wayfair', label: 'Wayfair 概览', short: 'Wayfair', ic: 'wayfair' },
-  { id: 'site', label: '独立站概览', short: '独立站', ic: 'site' },
+  { id: 'site', label: 'SHOPIFY 概览', short: 'SHOPIFY', ic: 'site' },
   { id: 'batch-aftersale', label: '批次售后率', short: '批次售后', ic: 'batch' },
 ];
 
@@ -659,7 +659,7 @@ function updatePageHead() {
   if (s) {
     s.textContent = state.nav === 'prod'
       ? '评论分析 · 多平台 VOC 洞察'
-      : (state.nav === 'site' ? '售后 VOC · 独立站' : '售后 VOC 看板');
+      : (state.nav === 'site' ? '售后 VOC · SHOPIFY' : '售后 VOC 看板');
   }
   const actions = $('#pageHeadActions');
   if (actions) actions.hidden = state.nav !== 'prod';

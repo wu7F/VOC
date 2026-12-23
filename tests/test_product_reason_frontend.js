@@ -115,7 +115,7 @@ async function interaction() {
   const click=async attrs=>{handlers.click({target:{closest:()=>({getAttribute:key=>attrs[key]||null})}});await flush();};
   const nav=elements.nav.innerHTML;
   assert.equal((nav.match(/data-bind="nav"/g)||[]).length,6);
-  for(const title of ['Amazon 概览','Wayfair 概览','独立站概览']) assert.equal(nav.split('>'+title+'</button>').length-1,1);
+  for(const title of ['Amazon 概览','Wayfair 概览','SHOPIFY 概览']) assert.equal(nav.split('>'+title+'</button>').length-1,1);
   assert(!nav.includes('>全部</button>') && !nav.includes('>未接入</button>'));
   await click({'data-bind':'matrix-mode','data-mode':'product'});
   assert(elements.main.innerHTML.includes('product-card'));

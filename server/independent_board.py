@@ -156,7 +156,7 @@ def _build(token, app_id, app_secret, now, http=None):
             token, AFTERSALE_TABLE,
             {"SKU": 1, "订单时间": 5, REASON_FIELD: 1}, http)
     except (BoardError, Exception) as exc:
-        return _empty(fetched_at, "独立站源表读取失败：%s" % str(exc)[:180])
+        return _empty(fetched_at, "SHOPIFY 源表读取失败：%s" % str(exc)[:180])
 
     sales_counts = defaultdict(int)
     return_counts = defaultdict(int)
@@ -211,8 +211,8 @@ def _build(token, app_id, app_secret, now, http=None):
             reasons[(sku, month, label)] += 1
 
     if not valid_months:
-        diagnostics.append({"level": "warning", "code": "no_valid_rows", "message": "没有可按 SKU 和订单时间统计的独立站记录。"})
-        return _empty(fetched_at, "独立站没有有效记录。", diagnostics)
+        diagnostics.append({"level": "warning", "code": "no_valid_rows", "message": "没有可按 SKU 和订单时间统计的 SHOPIFY 记录。"})
+        return _empty(fetched_at, "SHOPIFY 没有有效记录。", diagnostics)
 
     current = "%04d-%02d" % (now.year, now.month)
     start = min(valid_months)
@@ -286,16 +286,16 @@ def _build(token, app_id, app_secret, now, http=None):
     for code, count in amount_diagnostics.items():
         if count:
             diagnostics.append({"level": "warning", "code": code,
-                                "message": "独立站订单金额异常 %s=%d，销量按1计。" % (code, count)})
+                                "message": "SHOPIFY 订单金额异常 %s=%d，销量按1计。" % (code, count)})
     for marker, count in sorted(multiplier_counts.items()):
         diagnostics.append({"level": "info", "code": "sales_%s" % marker,
-                            "message": "独立站明确倍数 %s 出现 %d 行，按该倍数计销量。" % (marker, count)})
+                            "message": "SHOPIFY 明确倍数 %s 出现 %d 行，按该倍数计销量。" % (marker, count)})
     for code, count in invalid_counts.items():
         if count:
             diagnostics.append({"level": "warning", "code": code,
-                                "message": "独立站异常行 %s=%d，未计入统计。" % (code, count)})
+                                "message": "SHOPIFY 异常行 %s=%d，未计入统计。" % (code, count)})
 
-    shop = {"account": "独立站", "display_name": "独立站", "months": {
+    shop = {"account": "SHOPIFY", "display_name": "SHOPIFY", "months": {
         month: total[month]["denominator"] for month in months
         }, "units_known": sales_units, "skus": []}
     for sku in sorted(sales_skus):
@@ -307,7 +307,7 @@ def _build(token, app_id, app_secret, now, http=None):
         "fetched_at": fetched_at, "last_success_at": fetched_at,
         "stale": False, "error": None, "months": months,
         "current_month": current, "current_month_partial": True,
-        "source": {"table_name": "独立站销量与售后", "sales_table_id": SALES_TABLE,
+        "source": {"table_name": "SHOPIFY 销量与售后", "sales_table_id": SALES_TABLE,
                     "aftersale_table_id": AFTERSALE_TABLE, "sales_row_count": len(sales),
                     "aftersale_row_count": len(returns), "sales_page_count": sales_pages,
                     "aftersale_page_count": return_pages, "sales_invalid_rows": invalid_sales_rows,
@@ -340,10 +340,10 @@ def get_board(app_id, app_secret, *, refresh=False, now_fn=None, http=None, cach
             token = feishu.get_tenant_token(app_id, app_secret)
             snapshot = _build(token, app_id, app_secret, now, http=http)
         except Exception as exc:
-            snapshot = _empty(now.isoformat(), "独立站数据加载失败：%s" % str(exc)[:180])
+            snapshot = _empty(now.isoformat(), "SHOPIFY 数据加载失败：%s" % str(exc)[:180])
         if not snapshot.get("ok") and previous is not None:
             previous["stale"] = True
-            previous["error"] = snapshot.get("error") or "独立站源表刷新失败，显示上次成功数据。"
+            previous["error"] = snapshot.get("error") or "SHOPIFY 源表刷新失败，显示上次成功数据。"
             return previous
         if snapshot.get("ok"):
             cache[key] = {"snapshot": copy.deepcopy(snapshot), "expires": time.time() + _TTL}

@@ -32,7 +32,7 @@ const allHtml = board.renderIndependentHtml(snapshot, {});
 assert.equal(JSON.stringify(snapshot), originalSnapshot, 'rendering must preserve all numerator, denominator, and rate inputs');
 assert.equal((allHtml.match(/>破损</g) || []).length, 1, 'default pie merges all months');
 assert(allHtml.includes('全部 SKU 当月原因'));
-assert(allHtml.includes('<tr class="amazon-total"><th scope="row" class="n">独立站合计</th>'), 'site matrix starts with an aggregate row like the other platform matrix');
+assert(allHtml.includes('<tr class="amazon-total"><th scope="row" class="n">SHOPIFY 合计</th>'), 'site matrix starts with an aggregate row like the other platform matrix');
 assert(allHtml.includes('低售后率') && allHtml.includes('高售后率'), 'site matrix includes the shared heatmap legend');
 assert(allHtml.includes('background:color-mix(in srgb, var(--accent) 85%, var(--fill))'), 'rate cells use the shared heatmap scale');
 assert(allHtml.includes('data-bind="independent-month" data-month="2026-11"'), 'aggregate month cells remain clickable');

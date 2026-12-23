@@ -493,7 +493,7 @@
   function renderNavHtml(state) {
     state = state || {};
     var sections = [
-      ['概览', [['all', 'Amazon 概览'], ['Wayfair', 'Wayfair 概览'], ['Independent', '独立站概览']]],
+      ['概览', [['all', 'Amazon 概览'], ['Wayfair', 'Wayfair 概览'], ['Independent', 'SHOPIFY 概览']]],
       ['AMAZON', [['Team 1', 'Team 1'], ['Team 2', 'Team 2'], ['Team 3', 'Team 3']]]
     ];
     return sections.map(function (sec) {
@@ -1038,7 +1038,7 @@
     }
     var platform = wayfair ? 'Wayfair' : 'Amazon';
     if (state.view === 'Independent') {
-      return '<div class="warnbox">独立站尚未接入</div>';
+      return '<div class="warnbox">SHOPIFY 尚未接入</div>';
     }
     var months = snapshot.months || [];
     if (!months.length) return '<div class="warnbox">暂无月份数据</div>';
@@ -1289,7 +1289,7 @@
   function renderIndependentHtml(snapshot, uiState) {
     uiState = uiState || {};
     if (!snapshot || snapshot.ok === false) {
-      return '<div class="warnbox">' + esc((snapshot && snapshot.error) || '独立站数据暂不可用') + '</div>';
+      return '<div class="warnbox">' + esc((snapshot && snapshot.error) || 'SHOPIFY 数据暂不可用') + '</div>';
     }
     var months = Array.isArray(snapshot.months) ? snapshot.months : [];
     var data = snapshot.independent || {};
@@ -1311,12 +1311,12 @@
       }
     });
     var h = '<div class="kpis">' +
-      '<div class="kpi"><small>独立站销量合计</small><strong>' + fmtUnits(totalSales) + '</strong><span>有效订单行数</span></div>' +
-      '<div class="kpi"><small>独立站售后合计</small><strong>' + fmtUnits(totalReturns) + '</strong><span>有效售后行数</span></div>' +
-      '<div class="kpi"><small>独立站售后率</small><strong>' + fmtRate(rate) + '</strong><span>按自然月汇总，缺销量月份留空</span></div></div>';
-    h += '<div class="matrix-summary"><strong>独立站概览</strong> · 每行订单计 1 · 日期按 Asia/Taipei 归入自然月 · SKU 行按所有月份合计售后率从高到低，同率按售后记录数从多到少，无率排最后。</div>';
+      '<div class="kpi"><small>SHOPIFY 销量合计</small><strong>' + fmtUnits(totalSales) + '</strong><span>有效订单行数</span></div>' +
+      '<div class="kpi"><small>SHOPIFY 售后合计</small><strong>' + fmtUnits(totalReturns) + '</strong><span>有效售后行数</span></div>' +
+      '<div class="kpi"><small>SHOPIFY 售后率</small><strong>' + fmtRate(rate) + '</strong><span>按自然月汇总，缺销量月份留空</span></div></div>';
+    h += '<div class="matrix-summary"><strong>SHOPIFY 概览</strong> · 每行订单计 1 · 日期按 Asia/Taipei 归入自然月 · SKU 行按所有月份合计售后率从高到低，同率按售后记录数从多到少，无率排最后。</div>';
     h += '<table class="hm"><thead><tr><th>SKU</th>' + months.map(function (m) { return '<th>' + monthLabel(m) + '</th>'; }).join('') + '<th>累计销量</th><th>合计售后率</th></tr></thead><tbody>';
-    h += '<tr class="amazon-total"><th scope="row" class="n">独立站合计</th>';
+    h += '<tr class="amazon-total"><th scope="row" class="n">SHOPIFY 合计</th>';
     months.forEach(function (month) {
       var cell = totals[month] || {};
       var rateKnown = cell.rate !== null && cell.rate !== undefined && isFinite(Number(cell.rate));
@@ -1324,11 +1324,11 @@
         h += '<td class="rate-na" title="该月没有销量，售后率留空">—</td>';
       } else {
         h += '<td' + heatStyle(Number(cell.rate), maxRate) + '><button type="button" data-bind="independent-month" data-month="' + esc(month) + '" class="independent-month-cell" aria-label="' +
-          esc('独立站合计 ' + month + ' 售后率 ' + fmtRate(cell.rate) + '，查看该月售后归因') + '"><span class="amazon-total-rate">' + fmtRate(cell.rate) +
+          esc('SHOPIFY 合计 ' + month + ' 售后率 ' + fmtRate(cell.rate) + '，查看该月售后归因') + '"><span class="amazon-total-rate">' + fmtRate(cell.rate) +
           '</span><small class="amazon-total-counts">' + fmtUnits(cell.numerator) + '/' + fmtUnits(cell.denominator) + '</small></button></td>';
       }
     });
-    h += '<td class="amazon-total-sales" title="独立站累计销量分母">' + fmtUnits(totalSales) + '</td><td class="rate-emphasis">' + fmtRate(rate) + '</td></tr>';
+    h += '<td class="amazon-total-sales" title="SHOPIFY 累计销量分母">' + fmtUnits(totalSales) + '</td><td class="rate-emphasis">' + fmtRate(rate) + '</td></tr>';
     var skus = [];
     skuRows.forEach(function (row) { if (skus.indexOf(row.sku) < 0) skus.push(row.sku); });
     function independentSkuSummary(sku) {
@@ -2226,7 +2226,7 @@
         return;
       }
       bannerEl.innerHTML = state.view === 'Independent'
-        ? '<span class="live"><i></i><span>独立站只读实时聚合</span></span>'
+        ? '<span class="live"><i></i><span>SHOPIFY 只读实时聚合</span></span>'
         : renderBannerHtml(snap);
       if (err) {
         staleEl.innerHTML = renderStaleHtml(
@@ -2422,8 +2422,8 @@
         .then(handleResponse)
         .then(function (snap) {
           if (seq !== state.fetchSeq || state.view !== 'Independent') return;
-          if (snap.platform !== 'Independent') throw new Error('独立站尚未接入：平台数据不匹配');
-          if (snap.ok !== true) throw new Error('独立站尚未接入：' + (snap.error || '独立站数据状态异常'));
+          if (snap.platform !== 'Independent') throw new Error('SHOPIFY 尚未接入：平台数据不匹配');
+          if (snap.ok !== true) throw new Error('SHOPIFY 尚未接入：' + (snap.error || 'SHOPIFY 数据状态异常'));
           state.independentSnapshot = snap;
           state.independentError = snap.stale || snap.error ? {
             message: snap.error || '数据已过期，显示上次成功数据',
@@ -2434,7 +2434,7 @@
         .catch(function (err) {
           if (seq !== state.fetchSeq || state.view !== 'Independent') return;
           var message = (err && err.message) ? err.message : '数据读取失败';
-          if (message.indexOf('独立站') < 0) message = '独立站尚未接入：' + message;
+          if (message.indexOf('SHOPIFY') < 0) message = 'SHOPIFY 尚未接入：' + message;
           state.independentError = { message: message };
           render();
         });
