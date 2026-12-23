@@ -622,6 +622,9 @@ class BatchAftersaleTests(unittest.TestCase):
         with patch.object(batch_aftersale.wayfair_pairing, "fetch_pair_records", side_effect=RuntimeError("unavailable")):
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 batch_aftersale._optional_sku_display_names("token", "app", "secret")
+            names, warning = batch_aftersale._read_sku_display_names("token", "app", "secret")
+        self.assertEqual(names, {})
+        self.assertEqual(warning, "SKU 名称读取失败")
 
     def test_component_alias_orders_are_union_deduplicated_per_po(self):
         canonical, component = "LAYJMZPG02CR-2L", "LAYJMZPG02CR-2R"

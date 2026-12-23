@@ -32,10 +32,18 @@ class WayfairPairingTests(unittest.TestCase):
             calls.append(url)
             if "/wiki/v2/spaces/get_node" in url:
                 return {"data": {"node": {"obj_type": "sheet", "obj_token": "sheet-token"}}}
-            return {"data": {"valueRange": {"values": [["evaluated"]]}}}
+            return {"data": {"valueRange": {"values": [[], [], [], ["", "WF-1", "", "产品", "SKU-1"]]}}}
         values = p.read_total_rows("tenant", "app", "secret", http=fake_http)
         self.assertTrue(any("valueRenderOption=FormattedValue" in url for url in calls))
-        self.assertEqual(values, [["evaluated"]])
+        self.assertEqual(values[-1][1], "WF-1")
+
+    def test_empty_total_sheet_fails_instead_of_falling_back_to_bitable(self):
+        def fake_http(url, headers):
+            if "/wiki/v2/spaces/get_node" in url:
+                return {"data": {"node": {"obj_type": "sheet", "obj_token": "sheet-token"}}}
+            return {"data": {"valueRange": {"values": []}}}
+        with self.assertRaisesRegex(ValueError, "没有可解析的 Wayfair SKU 键"):
+            p.read_total_rows("tenant", "app", "secret", http=fake_http)
 
 
 if __name__ == "__main__":

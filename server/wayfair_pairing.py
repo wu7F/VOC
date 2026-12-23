@@ -39,7 +39,10 @@ def read_total_rows(token, app_id, app_secret, http=None):
     result = http(url, headers={"Authorization": "Bearer " + token})
     values = ((result.get("data") or {}).get("valueRange") or {}).get("values") or []
     width = max((len(row) for row in values), default=0)
-    return [list(row) + [""] * (width - len(row)) for row in values]
+    rows = [list(row) + [""] * (width - len(row)) for row in values]
+    if not any(_text(row[index]) for row in rows for index in (1, 2) if len(row) > index):
+        raise ValueError("SKU 总表没有可解析的 Wayfair SKU 键。")
+    return rows
 
 
 def build_pair_records(total_values, bitable_records):
@@ -144,4 +147,6 @@ def fetch_pair_records(token, app_id, app_secret, http=None):
     total_values = read_total_rows(token, app_id, app_secret, http=http)
     bitable_records, _pages = fetch_records(token, APP_TOKEN, PAIR_TABLE_ID, http=http)
     records, diagnostics = build_pair_records(total_values, bitable_records)
+    if diagnostics["total_keys"] == 0:
+        raise ValueError("SKU 总表没有可解析的 Wayfair SKU 键。")
     return records, diagnostics, len(total_values), len(bitable_records)

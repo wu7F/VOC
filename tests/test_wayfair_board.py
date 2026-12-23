@@ -405,6 +405,7 @@ class ReadonlyHttp:
             self.calls.append(("SKU_TOTAL", "values", ""))
             return {"code": 0, "data": {"valueRange": {"values": [
                 [], ["型号", "wayfair SKU", "wayfair Part Number", "SKU中文名称", "易仓SKU"], [],
+                ["", "WF-TOTAL", "", "测试产品", "TOTAL"],
             ]}}}
         parts = parsed.path.split("/")
         table = parts[parts.index("tables") + 1]
@@ -526,6 +527,14 @@ class WayfairCacheContractTests(unittest.TestCase):
                     self.assertFalse(result["stale"])
                     self.assertGreaterEqual(result["aftersale"]["total"]["denominator"], 0)
                     self.assertTrue(any(d["code"] == "sku_pairing_ambiguous" for d in result["diagnostics"]))
+
+    def test_pair_table_schema_failure_is_a_warning_only(self):
+        http, cache = ReadonlyHttp(), {}
+        http.fields[PAIR_TABLE] = [("易仓SKU", 1)]
+        result = self.get(http, cache)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["stale"])
+        self.assertTrue(any(d["code"] == "sku_pairing_schema_warning" for d in result["diagnostics"]))
 
     def test_incomplete_pagination_cannot_be_presented_or_cached_as_success(self):
         http, cache = ReadonlyHttp(), {}

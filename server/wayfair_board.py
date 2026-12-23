@@ -729,6 +729,10 @@ def build_snapshot(sales_records, after_records, pair_records, *, now, source_me
         diagnostics.append({"code": "sku_pairing_ambiguous", "message": "总表键 %s 映射多个易仓 SKU：%s（未计入）" % (key, ", ".join(skus)), "count": 1})
     for item in (pairing_diagnostics or {}).get("name_conflicts", []):
         diagnostics.append({"code": "sku_pairing_name_conflict", "message": "易仓 SKU %s 对应多个中文名：%s" % (item.get("sku"), ", ".join(item.get("names") or [])), "count": 1})
+    for item in (pairing_diagnostics or {}).get("mapping_conflicts", []):
+        diagnostics.append({"code": "sku_pairing_mapping_conflict", "message": "总表优先：键 %s 使用 %s；配对表为 %s" % (item.get("key"), item.get("total_sku"), item.get("pairing_sku")), "count": 1})
+    if (pairing_diagnostics or {}).get("pair_schema_warning"):
+        diagnostics.append({"code": "sku_pairing_schema_warning", "message": "配对表字段检查告警：%s" % pairing_diagnostics["pair_schema_warning"], "count": 1})
     diag_codes = [
         ("sales_other_shop", "非 Wayfair玺家 店铺销售行"),
         ("sales_date_invalid", "销售日期缺失/无效"),
@@ -860,6 +864,14 @@ def get_board(app_id, app_secret, *, refresh=False, now_fn=None, http=None, cach
                 token, app_token, AFTER_TABLE_ID, http=http,
                 required_fields=AFTER_REQUIRED_FIELDS,
             )
+            pair_schema_warning = None
+            try:
+                fetch_fields(
+                    token, app_token, PAIR_TABLE_ID, http=http,
+                    required_fields=PAIR_REQUIRED_FIELDS,
+                )
+            except Exception as exc:
+                pair_schema_warning = _public_error(exc, (app_secret, token))
             sales_records, sales_pages = fetch_records(
                 token, app_token, SALES_TABLE_ID, http=http
             )
@@ -869,6 +881,7 @@ def get_board(app_id, app_secret, *, refresh=False, now_fn=None, http=None, cach
             pair_records, pairing_diagnostics, total_sheet_rows, pair_row_count = wayfair_pairing.fetch_pair_records(
                 token, app_id, app_secret, http=http
             )
+            pairing_diagnostics["pair_schema_warning"] = pair_schema_warning
 
             source_meta = {
                 "table_name": "WAYFAIR 销售表 + 售后表 + SKU配对表",

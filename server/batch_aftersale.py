@@ -136,6 +136,14 @@ def _optional_sku_display_names(token: str, app_id: str, app_secret: str) -> dic
     return names
 
 
+def _read_sku_display_names(token: str, app_id: str, app_secret: str) -> tuple[dict[str, str], str | None]:
+    """Best-effort display labels must not block batch refresh."""
+    try:
+        return _optional_sku_display_names(token, app_id, app_secret), None
+    except Exception:
+        return {}, "SKU 名称读取失败"
+
+
 def _canonical_component_sku(sku: str) -> str:
     return component_sales.COMPONENT_ALIASES.get(sku, sku)
 
@@ -1423,7 +1431,7 @@ def _build_live_snapshot(app_id: str, app_secret: str,
                                          po_inbound_qty=po_inbound_qty,
                                          shipment_pos=shipment_pos,
                                          wayfair_sales_order_numbers=wayfair_sales_order_numbers)
-    sku_names = _optional_sku_display_names(token, app_id, app_secret)
+    sku_names, sku_name_warning = _read_sku_display_names(token, app_id, app_secret)
     for dashboard in (default_view, estimated_view):
         _attach_sku_display_names(dashboard, sku_names)
     visible_skus = {_text(row.get("product_sku")) for row in default_view.get("batches", [])}
@@ -1431,6 +1439,8 @@ def _build_live_snapshot(app_id: str, app_secret: str,
         "matched_skus": len(visible_skus & sku_names.keys()),
         "unmatched_skus": len(visible_skus - sku_names.keys()),
     }
+    if sku_name_warning:
+        diagnostics["sku_pairing"]["warning"] = sku_name_warning
     if progress is not None:
         progress.check_deadline()
     generated_at = datetime.now(TAIPEI).isoformat(timespec="seconds")
