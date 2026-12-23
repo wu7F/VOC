@@ -34,14 +34,27 @@ class WalmartBoardTests(unittest.TestCase):
         self.assertEqual(w._month_from_after(46350), "2026-11")
         self.assertIsNone(w._month_from_after(""))
 
-    def test_sheet_reader_requests_evaluated_values(self):
+    def test_sheet_reader_requests_formatted_computed_values(self):
         seen = []
         def fake_http(url, headers):
             seen.append(url)
             return {"data": {"valueRange": {"values": [["J 列计算结果"]]}}}
         values = w._sheet_values_calculated("token", "spreadsheet", "sheet", http=fake_http)
-        self.assertIn("valueRenderOption=ToString", seen[0])
+        self.assertIn("valueRenderOption=FormattedValue", seen[0])
         self.assertEqual(values[0][0], "J 列计算结果")
+
+    def test_formula_text_is_not_a_reason_and_is_diagnosed(self):
+        out = w.build_snapshot(self.sales, {"26.11": {
+            "header": ["店铺", "退货退款日期", "退货退款商品SKU", "内容要点-文本格式"],
+            "walmart_rows": [{
+                "店铺": "Walmart Korner", "退货退款日期": "2026/11/18",
+                "退货退款商品SKU": "SKU-A", "内容要点-文本格式": 'IF(I14="","",I14)', "_row": 14,
+            }],
+        }}, self.now)
+        self.assertEqual(out["walmart"]["reasons"][0]["reason"], "未注明")
+        diagnostic = {x["code"]: x["count"] for x in out["diagnostics"]}
+        self.assertEqual(diagnostic["reason_formula_text"], 1)
+        self.assertIn("公式文本", out["walmart"]["diagnostic_rows"][0]["reason"])
 
     def test_mapping_exact_sku_carry_forward_t01_unknown_and_missing_reason(self):
         tabs = {

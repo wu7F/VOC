@@ -34,6 +34,11 @@ def _text(v):
     return str(v).strip()
 
 
+def _looks_like_formula(v):
+    """Reject formula expressions when the sheet API returns them as cell text."""
+    return bool(re.match(r"^\s*=?\s*[A-Za-z_][A-Za-z0-9_.]*\s*\(", _text(v)))
+
+
 def _month_from_sales(v):
     try:
         if isinstance(v, bool): return None
@@ -86,7 +91,7 @@ def _sheet_values_calculated(token, spreadsheet_token, sheet_id, http=None):
     """Read evaluated cell values, not formula expressions, from a Feishu sheet."""
     http = http or feishu._http_json
     rng = urllib.parse.quote(sheet_id, safe="")
-    url = "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=ToString" % (
+    url = "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=FormattedValue" % (
         feishu._OPEN, urllib.parse.quote(spreadsheet_token, safe=""), rng)
     j = http(url, headers={"Authorization": "Bearer " + token})
     values = ((j.get("data") or {}).get("valueRange") or {}).get("values") or []
@@ -147,8 +152,11 @@ def build_snapshot(sales_rows, tabs, now=None):
             month = _month_from_after(row.get("退货退款日期"))
             if not month:
                 note("return_invalid_date", title, row, sku, "退货退款日期无法解析"); continue
-            if not has_reason: reason = "未注明"
-            else: reason = _text(row.get("内容要点-文本格式")) or "未注明"
+            reason_value = _text(row.get("内容要点-文本格式")) if has_reason else ""
+            if reason_value and _looks_like_formula(reason_value):
+                note("reason_formula_text", title, row, sku, "J 列返回公式文本，原因按未注明处理")
+                reason_value = ""
+            reason = reason_value or "未注明"
             # Attach to the closest prior month with sales for this store/SKU.
             candidate = month
             if sales.get((store, sku, candidate), 0) <= 0:
