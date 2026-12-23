@@ -123,12 +123,14 @@
   function currentSnapshot(state) {
     if (!state) return null;
     if (state.view === 'Wayfair') return state.wayfairSnapshot;
+    if (state.view === 'Walmart') return state.walmartSnapshot;
     if (state.view === 'Independent') return state.independentSnapshot;
     return state.snapshot;
   }
 
   function snapshotPlatform(snapshot) {
     if (snapshot && snapshot.platform === 'Independent') return 'Independent';
+    if (snapshot && snapshot.platform === 'Walmart') return 'Walmart';
     return snapshot && snapshot.platform === 'Wayfair' ? 'Wayfair' : 'Amazon';
   }
 
@@ -493,7 +495,7 @@
   function renderNavHtml(state) {
     state = state || {};
     var sections = [
-      ['概览', [['all', 'Amazon 概览'], ['Wayfair', 'Wayfair 概览'], ['Independent', 'SHOPIFY 概览']]],
+      ['概览', [['all', 'Amazon 概览'], ['Wayfair', 'Wayfair 概览'], ['Walmart', 'WALMART 概览'], ['Independent', 'SHOPIFY 概览']]],
       ['AMAZON', [['Team 1', 'Team 1'], ['Team 2', 'Team 2'], ['Team 3', 'Team 3']]]
     ];
     return sections.map(function (sec) {
@@ -2027,6 +2029,57 @@
       lines.join('') + '</ul>' + detailHtml + mergedHtml + '</details>';
   }
 
+  function renderWalmartHtml(snapshot, state) {
+    if (!snapshot || snapshot.ok === false) return '<div class="warnbox">' + esc((snapshot && snapshot.error) || 'WALMART 数据暂不可用') + '</div>';
+    state = state || {};
+    var months = snapshot.months || [], data = snapshot.walmart || {}, shops = data.shops || [];
+    if (!months.length) return '<div class="warnbox">WALMART 暂无月份数据</div>';
+    var h = '<div class="matrix-summary"><strong>WALMART 概览</strong> · 每条有效售后计 1；按店铺和仓库 SKU 精确匹配，无销量月份向前归到最近有销量月份。</div>';
+    if (state.shop) {
+      var shop = shops.filter(function (s) { return s.account === state.shop; })[0];
+      var month = state.walmartMonth || snapshot.current_month || months[months.length - 1];
+      if (!shop) return '<div class="warnbox">未找到 Walmart 店铺</div>';
+      var rows = (data.sku_month || []).filter(function (r) { return r.store === state.shop && r.month === month; });
+      h += '<div class="crumb"><button data-bind="walmart-back">← 返回矩阵</button><span>/</span><b>WALMART · ' + esc(shop.label || shop.account) + '</b><span>/</span><b>' + esc(month) + '</b></div>';
+      h += '<div class="chips">' + months.map(function (m) { return '<button data-bind="walmart-month" data-month="' + esc(m) + '" class="' + (m === month ? 'on' : '') + '">' + esc(m) + '</button>'; }).join('') + '</div>';
+      h += '<table class="sk"><thead><tr><th>仓库 SKU</th><th>销量</th><th>售后行数</th><th>售后率</th><th>归因</th></tr></thead><tbody>';
+      rows.sort(function (a, b) { return String(a.sku).localeCompare(String(b.sku)); }).forEach(function (r) {
+        var reasons = (data.reasons || []).filter(function (x) { return x.store === r.store && x.sku === r.sku && x.month === r.month; }).map(function (x) { return x.reason + ' ×' + x.count; }).join('、') || '未注明';
+        h += '<tr><td class="sku-code"><button data-bind="walmart-sku" data-sku="' + esc(r.sku) + '">' + esc(r.sku) + '</button></td><td>' + fmtUnits(r.denominator) + '</td><td>' + fmtUnits(r.numerator) + '</td><td class="rate-emphasis">' + fmtRate(r.rate) + '</td><td>' + esc(reasons) + '</td></tr>';
+      });
+      if (!rows.length) h += '<tr><td colspan="5">该店该月无销量 SKU</td></tr>';
+      h += '</tbody></table>';
+      if (state.walmartSku) {
+        var history = (data.sku_month || []).filter(function (r) { return r.store === state.shop && r.sku === state.walmartSku; });
+        var values = months.map(function (m) { var r = history.filter(function (x) { return x.month === m; })[0]; return r && r.denominator ? r.rate : null; });
+        h += '<h3>' + esc(state.walmartSku) + ' 月度售后率</h3>' + renderLineChartHtml([{name:state.walmartSku,color:color(0),values:values}],months,{fmt:fmtRate,mark:months.indexOf(month),label:state.walmartSku+' 月度售后率折线图'});
+        var grouped = Object.create(null);
+        (data.reasons || []).forEach(function (r) { if (r.store === state.shop && r.sku === state.walmartSku && r.month === month) grouped[r.reason]=(grouped[r.reason]||0)+r.count; });
+        var total = Object.keys(grouped).reduce(function (sum,k) { return sum+grouped[k]; },0);
+        var items = Object.keys(grouped).map(function (category) { return {category:category,count:grouped[category],share:total?grouped[category]*100/total:0}; });
+        h += '<h3>' + esc(state.walmartSku) + ' ' + esc(month) + ' 售后原因占比</h3>' + (items.length ? renderReasonPieHtml(items,state.walmartSku+' '+month+' 售后原因占比') : '<p>该 SKU 该月没有有效售后记录。</p>');
+      }
+      return h;
+    }
+    h += '<table class="hm"><thead><tr><th>店铺</th>' + months.map(function (m) { return '<th>' + monthLabel(m) + '</th>'; }).join('') + '<th>累计销量</th><th>合计售后率</th></tr></thead><tbody>';
+    var totalSales = 0, totalReturns = 0;
+    shops.forEach(function (s) { months.forEach(function (m) { var v = s.months[m] || {}; totalSales += Number(v.denominator) || 0; totalReturns += Number(v.numerator) || 0; }); });
+    h += '<tr class="amazon-total"><th scope="row" class="n">WALMART 合计</th>';
+    months.forEach(function (m) { var c = data.totals[m] || {}; h += '<td class="rate-na"><span class="amazon-total-rate">' + fmtRate(c.rate) + '</span><small class="amazon-total-counts">' + fmtUnits(c.numerator) + '/' + fmtUnits(c.denominator) + '</small></td>'; });
+    h += '<td>' + fmtUnits(totalSales) + '</td><td class="rate-emphasis">' + fmtRate(totalSales ? totalReturns * 100 / totalSales : null) + '</td></tr>';
+    shops.forEach(function (s) {
+      var den=0,num=0; months.forEach(function (m) { var c=s.months[m]||{}; den+=Number(c.denominator)||0; num+=Number(c.numerator)||0; });
+      h += '<tr><td class="n">' + esc(s.label || s.account) + '</td>';
+      months.forEach(function (m) { var c=s.months[m]||{}; h += '<td class="rate-na"><button data-bind="walmart-cell" data-shop="' + esc(s.account) + '" data-month="' + esc(m) + '" aria-label="' + esc(s.label + ' ' + m + ' 售后率 ' + fmtRate(c.rate)) + '">' + fmtRate(c.rate) + '<small class="amazon-total-counts">' + fmtUnits(c.numerator) + '/' + fmtUnits(c.denominator) + '</small></button></td>'; });
+      h += '<td>' + fmtUnits(den) + '</td><td class="rate-emphasis">' + fmtRate(den ? num*100/den : null) + '</td></tr>';
+    });
+    h += '</tbody></table>';
+    var diag=data.diagnostic_rows||[];
+    h += '<details class="diag"><summary>数据诊断（' + diag.length + '）</summary>';
+    h += diag.length ? '<table class="sk"><thead><tr><th>页签</th><th>行</th><th>SKU</th><th>处理</th></tr></thead><tbody>' + diag.map(function (d) { return '<tr><td>' + esc(d.sheet||'销量表') + '</td><td>' + esc(d.row==null?'—':d.row) + '</td><td>' + esc(d.sku||'—') + '</td><td>' + esc(d.reason) + '</td></tr>'; }).join('') + '</tbody></table>' : '<p>无异常行。</p>';
+    return h + '</details>';
+  }
+
   function initBoard() {
     var state = {
       view: 'all',
@@ -2047,6 +2100,10 @@
       wayfairError: null,
       independentSnapshot: null,
       independentError: null,
+      walmartSnapshot: null,
+      walmartError: null,
+      walmartMonth: null,
+      walmartSku: null,
       fetchSeq: 0
     };
     var navEl = document.getElementById('nav');
@@ -2204,6 +2261,7 @@
     function activeError() {
       if (state.view === 'Wayfair') return state.wayfairError;
       if (state.view === 'Independent') return state.independentError;
+      if (state.view === 'Walmart') return state.walmartError;
       return state.error;
     }
 
@@ -2227,7 +2285,9 @@
       }
       bannerEl.innerHTML = state.view === 'Independent'
         ? '<span class="live"><i></i><span>SHOPIFY 只读实时聚合</span></span>'
-        : renderBannerHtml(snap);
+        : (state.view === 'Walmart'
+          ? '<span class="live"><i></i><span>WALMART 只读实时聚合</span></span>'
+          : renderBannerHtml(snap));
       if (err) {
         staleEl.innerHTML = renderStaleHtml(
           (err.last_success_at || snap.last_success_at || snap.fetched_at),
@@ -2239,6 +2299,10 @@
       if (state.view === 'Independent') {
         mainEl.innerHTML = renderIndependentHtml(snap, state);
         requestSourceTranslations(mainEl);
+        return;
+      }
+      if (state.view === 'Walmart') {
+        mainEl.innerHTML = renderWalmartHtml(snap, state);
         return;
       }
       var content = state.shop ?
@@ -2440,9 +2504,27 @@
         });
     }
 
+    function fetchWalmart(refresh) {
+      var seq = ++state.fetchSeq;
+      fetch(refresh ? '/api/bitable/walmart?refresh=1' : '/api/bitable/walmart')
+        .then(handleResponse).then(function (snap) {
+          if (seq !== state.fetchSeq || state.view !== 'Walmart') return;
+          if (snap.platform !== 'Walmart') throw new Error('WALMART 平台数据不匹配');
+          if (snap.ok !== true) throw new Error(snap.error || 'WALMART 数据状态异常');
+          state.walmartSnapshot = snap;
+          state.walmartError = snap.stale || snap.error ? {message:snap.error || '数据已过期',last_success_at:snap.last_success_at || snap.fetched_at} : null;
+          render();
+        }).catch(function (err) {
+          if (seq !== state.fetchSeq || state.view !== 'Walmart') return;
+          state.walmartError = {message:(err && err.message) || 'WALMART 数据读取失败'};
+          render();
+        });
+    }
+
     function fetchActive(refresh) {
       if (state.view === 'Wayfair') return fetchWayfair(refresh);
       if (state.view === 'Independent') return fetchIndependent(refresh);
+      if (state.view === 'Walmart') return fetchWalmart(refresh);
       return fetchAmazon(refresh);
     }
 
@@ -2506,6 +2588,7 @@
         state.amazonSku = null;
         state.productPage = 1;
         state.productQuery = '';
+        state.walmartMonth = null;
         unpinProductTip();
         render();
         return;
@@ -2560,6 +2643,33 @@
       if (bind === 'independent-sku') {
         if (state.view !== 'Independent') return;
         state.independentSku = el.getAttribute('data-sku') || null;
+        render();
+        return;
+      }
+      if (bind === 'walmart-cell') {
+        if (state.view !== 'Walmart') return;
+        state.shop = el.getAttribute('data-shop');
+        state.walmartMonth = el.getAttribute('data-month');
+        render();
+        return;
+      }
+      if (bind === 'walmart-month') {
+        if (state.view !== 'Walmart') return;
+        state.walmartMonth = el.getAttribute('data-month');
+        state.walmartSku = null;
+        render();
+        return;
+      }
+      if (bind === 'walmart-sku') {
+        if (state.view !== 'Walmart') return;
+        state.walmartSku = el.getAttribute('data-sku');
+        render();
+        return;
+      }
+      if (bind === 'walmart-back') {
+        state.shop = null;
+        state.walmartMonth = null;
+        state.walmartSku = null;
         render();
         return;
       }
@@ -2657,6 +2767,7 @@
       renderLineChartHtml: renderLineChartHtml,
       renderAftersaleHtml: renderAftersaleHtml,
       renderIndependentHtml: renderIndependentHtml,
+      renderWalmartHtml: renderWalmartHtml,
       renderReasonsHtml: renderReasonsHtml,
       renderReasonPieHtml: renderReasonPieHtml,
       aggregateProductMonths: aggregateProductMonths,

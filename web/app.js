@@ -539,6 +539,7 @@ const NAV_ICONS = {
   prod: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   amazon: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
   wayfair: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
+  walmart: '<path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1"/>',
   site: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/>',
   batch: '<path d="m3 7 9-4 9 4-9 4-9-4Z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/>',
 };
@@ -546,6 +547,7 @@ const NAV_ITEMS = [
   { id: 'prod', label: '产品VOC', short: '产品VOC', ic: 'prod' },
   { id: 'amazon', label: 'Amazon 概览', short: 'Amazon', ic: 'amazon' },
   { id: 'wayfair', label: 'Wayfair 概览', short: 'Wayfair', ic: 'wayfair' },
+  { id: 'walmart', label: 'WALMART 概览', short: 'WALMART', ic: 'walmart' },
   { id: 'site', label: 'SHOPIFY 概览', short: 'SHOPIFY', ic: 'site' },
   { id: 'batch-aftersale', label: '批次售后率', short: '批次售后', ic: 'batch' },
 ];
@@ -642,6 +644,10 @@ function selectNav(id) {
   if (id === 'amazon' || id === 'wayfair') {
     const pid = id === 'amazon' ? 'AmazonCs' : 'WayfairCs';
     if (state.platforms.some(p => p.id === pid)) applyPlatform(pid);
+    return;
+  }
+  if (id === 'walmart') {
+    if (state.platforms.some(p => p.id === 'AmazonCs')) applyPlatform('AmazonCs', { nav: id });
     return;
   }
   if (id === 'site' || id === 't1' || id === 't2' || id === 't3') {
@@ -748,6 +754,7 @@ function applyPlatform(pid, { updateHash = true, nav = null } = {}) {
   // 先决定主入口状态，再决定视图与看板选择
   let nextNav = 'prod', nextBoard = null;
   if (nav === 'site') { nextNav = 'site'; nextBoard = 'Independent'; }
+  else if (nav === 'walmart') { nextNav = 'walmart'; nextBoard = 'Walmart'; }
   else if (nav === 't1' || nav === 't2' || nav === 't3') { nextNav = nav; nextBoard = 'Team ' + nav.slice(1); }
   else if (p && p.kind === 'aftersale') {
     nextNav = pid === 'WayfairCs' ? 'wayfair' : 'amazon';

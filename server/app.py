@@ -34,7 +34,7 @@ from . import auth, llm, pipeline, aftersale as aftersale_module, feishu as feis
 from . import eccang as eccang_module
 from . import eccang_sales, feishu_sales, sales_schedule
 from . import shop_filter
-from . import bitable_board, wayfair_board, independent_board
+from . import bitable_board, wayfair_board, independent_board, walmart_board
 from . import aftersale_translation
 from . import batch_aftersale
 from .aftersale_rates import report_rate, combine_rates
@@ -404,6 +404,23 @@ def api_bitable_independent(refresh: int = 0):
             "stale": False,
         })
     return JSONResponse(independent_board.get_board(
+        app_id, app_secret, refresh=bool(refresh)))
+
+
+@app.get("/api/bitable/walmart")
+def api_bitable_walmart(refresh: int = 0):
+    """Walmart 只读销量与售后看板。"""
+    app_id, app_secret, _src = _feishu_creds()
+    if not app_id or not app_secret:
+        return JSONResponse({
+            "ok": False,
+            "platform": "Walmart",
+            "error": "未配置飞书应用凭证：请在飞书数据源配置里填写 app_id/app_secret，"
+                     "或设置 VOC_FEISHU_APP_ID / VOC_FEISHU_APP_SECRET。",
+            "last_success_at": None,
+            "stale": False,
+        })
+    return JSONResponse(walmart_board.get_board(
         app_id, app_secret, refresh=bool(refresh)))
 
 

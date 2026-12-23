@@ -118,7 +118,7 @@ function ok(cond, msg) {
   // 1. Team 导航保留
   const board = await createBoard();
   const navKeys = [...board.elements.nav.innerHTML.matchAll(/data-view="([^"]+)"/g)]
-    .map(m => m[1]).filter(key => !['all', 'Wayfair', 'Independent'].includes(key));
+    .map(m => m[1]).filter(key => !['all', 'Wayfair', 'Walmart', 'Independent'].includes(key));
   ok(navKeys.length === 3, `应恰好 3 个 Team 导航控件，实际 ${navKeys.length}`);
   ok(board.elements.nav.innerHTML.includes('data-view="Independent"') && board.elements.nav.innerHTML.includes('SHOPIFY 概览'), '导航应展示 SHOPIFY 名称');
 

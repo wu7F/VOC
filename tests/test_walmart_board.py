@@ -1,0 +1,85 @@
+import unittest
+from datetime import datetime
+
+from server import walmart_board as w
+
+
+class WalmartBoardTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 23, 12, 0, tzinfo=w.UTC8)
+        self.sales = [
+            {"平台": "Walmart", "店铺账号": "korner", "仓库SKU": " SKU-A ", "销量": 10,
+             "月份（自然月）": 1796083200000},
+            {"平台": "Walmart", "店铺账号": "korner", "仓库SKU": "SKU-A", "销量": 20,
+             "月份（自然月）": 1793491200000},
+            {"平台": "Walmart", "店铺账号": "Southwest", "仓库SKU": "SKU-B", "销量": 8,
+             "月份（自然月）": 1793491200000},
+            {"平台": "Walmart", "店铺账号": "Tianyichen", "仓库SKU": "SKU-C", "销量": 6,
+             "月份（自然月）": 1793491200000},
+        ]
+
+    def test_live_bitable_record_fields_are_flattened(self):
+        rows = w._sales_rows([
+            {"record_id": "rec1", "fields": {"平台": "Walmart", "仓库SKU": "SKU-A"}},
+            {"record_id": "rec2", "fields": {"平台": "Amazon"}},
+            {"record_id": "rec3"},
+        ])
+        self.assertEqual(rows[0]["平台"], "Walmart")
+        self.assertEqual(rows[1]["平台"], "Amazon")
+        self.assertEqual(rows[2], {})
+
+    def test_iso_and_excel_serial_months_are_taipei_months(self):
+        self.assertEqual(w._month_from_after("2026-11-30T22:53:44Z"), "2026-12")
+        self.assertEqual(w._month_from_after(46350), "2026-11")
+
+    def test_mapping_exact_sku_carry_forward_t01_unknown_and_missing_reason(self):
+        tabs = {
+            "26.11": {"header": ["店铺", "退货退款日期", "退货退款商品SKU"], "walmart_rows": [
+                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU-A\n", "_row": 8},
+                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU-A", "_row": 8},
+                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU A", "_row": 9},
+                {"店铺": "Walmart 喜宸", "退货退款日期": 46350, "退货退款商品SKU": "SKU-A", "_row": 9},
+                {"店铺": "Walmart Southwest", "退货退款日期": 46350, "退货退款商品SKU": "SKU-T01-A", "_row": 10},
+                {"店铺": "Walmart New Shop", "退货退款日期": 46350, "退货退款商品SKU": "SKU-A", "_row": 11},
+                {"店铺": "Temu Shop", "退货退款日期": 46350, "退货退款商品SKU": "SKU-A", "_row": 12},
+            ]},
+            # The real 26.12 sheet has no 归因 column; valid rows must say 未注明.
+            "26.12": {"header": ["店铺", "退货退款日期", "退货退款商品SKU"], "walmart_rows": [
+                {"店铺": "Walmart Southwest", "退货退款日期": "2026-12-10T00:00:00Z", "退货退款商品SKU": "SKU-B", "归因": "安装问题", "_row": 5},
+                {"店铺": "Walmart Korner", "退货退款日期": "2026-12-11T00:00:00Z", "退货退款商品SKU": "  ", "归因": "", "_row": 6},
+                {"店铺": "Walmart Korner", "退货退款日期": "", "退货退款商品SKU": "", "_row": 7},
+            ]},
+        }
+        out = w.build_snapshot(self.sales, tabs, self.now)
+        shops = {x["account"]: x for x in out["walmart"]["shops"]}
+        # Duplicate source keys still count as separate after-sale rows.
+        self.assertEqual(shops["korner"]["months"]["2026-11"]["numerator"], 2)
+        self.assertEqual(shops["korner"]["months"]["2026-12"]["numerator"], 0)
+        self.assertEqual(shops["Southwest"]["months"]["2026-11"]["rate"], 12.5)
+        self.assertEqual(shops["Tianyichen"]["months"]["2026-11"]["rate"], 0)
+        self.assertEqual(shops["Southwest"]["months"]["2026-12"]["numerator"], 0)
+        reasons = out["walmart"]["reasons"]
+        self.assertEqual(sum(x["count"] for x in reasons if x["store"] == "korner"), 2)
+        self.assertIn("未注明", {x["reason"] for x in reasons})
+        counts = {x["code"]: x["count"] for x in out["diagnostics"]}
+        self.assertEqual(counts["return_carried_forward"], 1)
+        self.assertEqual(counts["unknown_after_store"], 1)
+        self.assertEqual(counts["t01_excluded"], 1)
+        self.assertEqual(counts["return_missing_sku"], 1)
+        self.assertEqual(counts["return_no_sales_month"], 2)
+        self.assertNotIn("SKU-T01-A", {x["sku"] for x in out["walmart"]["sku_month"]})
+
+    def test_unmatched_old_and_unknown_dates_are_diagnostic_not_rates(self):
+        tabs = {"26.10": {"header": ["店铺", "退货退款日期", "退货退款商品SKU"], "walmart_rows": [
+            {"店铺": "Walmart Korner", "退货退款日期": 46320, "退货退款商品SKU": "NO-SALES", "_row": 21},
+            {"店铺": "Walmart Korner", "退货退款日期": "not a date", "退货退款商品SKU": "SKU-A", "_row": 22},
+        ]}}
+        out = w.build_snapshot(self.sales, tabs, self.now)
+        counts = {x["code"]: x["count"] for x in out["diagnostics"]}
+        self.assertEqual(counts["return_no_sales_month"], 1)
+        self.assertEqual(counts["return_invalid_date"], 1)
+        self.assertEqual(out["walmart"]["totals"]["2026-11"]["numerator"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

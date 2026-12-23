@@ -126,7 +126,7 @@ function ok(cond, msg) {
   // 1. 实际 nav 控件点击显示正确组
   const boardNav = await createBoard();
   const navKeys = [...boardNav.elements.nav.innerHTML.matchAll(/data-view="([^"]+)"/g)]
-    .map(m => m[1]).filter(key => !['all', 'Wayfair', 'Independent'].includes(key));
+    .map(m => m[1]).filter(key => !['all', 'Wayfair', 'Walmart', 'Independent'].includes(key));
   ok(navKeys.length === 3, `应恰好 3 个 Team 导航控件，实际 ${navKeys.length}`);
   for (const view of navKeys) {
     await boardNav.click({ 'data-bind': 'nav', 'data-view': view });
