@@ -401,6 +401,8 @@ class BatchAftersaleTests(unittest.TestCase):
                                                "distinct_order_numbers": 1,
                                                "sample_shapes": [], "fields_checked": ["订单编号"],
                                                "pages": 1, "elapsed_seconds": 0})),
+              patch.object(batch_aftersale.wayfair_pairing, "fetch_pair_records",
+                           return_value=([], {}, 184, 78)),
               patch.object(batch_aftersale, "_shipment_data",
                            side_effect=lambda _app, _secret, target, **_kwargs: (target.update(shipment_diagnostics) or shipment_data))):
             result = batch_aftersale._build_live_snapshot("id", "secret")
@@ -603,19 +605,23 @@ class BatchAftersaleTests(unittest.TestCase):
         self.assertEqual(result["diagnostics"]["outbound_order_unmatched_rows"], 1)
         self.assertEqual(result["diagnostics"]["outbound_order_unmatched_distinct_ref_no"], 1)
 
-    def test_pairing_name_lookup_is_optional_and_only_decorates_sku(self):
+    def test_pairing_name_lookup_uses_total_and_failure_propagates(self):
         dashboard = {"batches": [{"product_sku": "SKU-1", "sold_orders": 4, "aftersale_orders": 1},
                                  {"product_sku": "SKU-2", "sold_orders": 2, "aftersale_orders": 0}]}
-        with patch.object(batch_aftersale.bitable_board, "fetch_pairing", return_value=({
-                "SKU-1": {"display_name": "中文产品"}, "SKU-2": {"display_name": ""}}, 2, 1)):
-            names = batch_aftersale._optional_sku_display_names("token")
+        paired = [
+            {"fields": {"易仓SKU": "SKU-1", "SKU中文名称": "中文产品"}},
+            {"fields": {"易仓SKU": "SKU-2", "SKU中文名称": ""}},
+        ]
+        with patch.object(batch_aftersale.wayfair_pairing, "fetch_pair_records", return_value=(paired, {}, 184, 78)):
+            names = batch_aftersale._optional_sku_display_names("token", "app", "secret")
         batch_aftersale._attach_sku_display_names(dashboard, names)
         self.assertEqual([row["display_name"] for row in dashboard["batches"]], ["中文产品", ""])
         self.assertEqual([(row["sold_orders"], row["aftersale_orders"]) for row in dashboard["batches"]],
                          [(4, 1), (2, 0)])
 
-        with patch.object(batch_aftersale.bitable_board, "fetch_pairing", side_effect=RuntimeError("unavailable")):
-            self.assertEqual(batch_aftersale._optional_sku_display_names("token"), {})
+        with patch.object(batch_aftersale.wayfair_pairing, "fetch_pair_records", side_effect=RuntimeError("unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                batch_aftersale._optional_sku_display_names("token", "app", "secret")
 
     def test_component_alias_orders_are_union_deduplicated_per_po(self):
         canonical, component = "LAYJMZPG02CR-2L", "LAYJMZPG02CR-2R"

@@ -13,7 +13,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from . import feishu
+from . import feishu, wayfair_pairing
 from .aftersale_live import _is_t01
 from .bitable_board import (
     DUP_SKU_IGNORE_NAME,
@@ -32,7 +32,7 @@ WAYFAIR_BASE_APP_TOKEN = "EmsLbLeKSasY4ZsXhYocpwaInKj"
 SALES_TABLE_ID = "tblqdIy1im66p76r"
 AFTER_TABLE_ID = "tbleZkN9hVYq48g0"
 PAIR_TABLE_ID = "tbl6n6QymoJXDciu"
-POLICY_VERSION = "wayfair_policy_2026-04_v1"
+POLICY_VERSION = "wayfair_policy_2026-04_v2_total_sku_sheet"
 
 _UTC8 = timezone(timedelta(hours=8))
 _START_DATE = date(2026, 4, 1)
@@ -319,15 +319,16 @@ def _build_pair_products(pair_records):
         wf = _text_val(fields.get("WF Part Number （整个SKU）"))
         if not sku or not cn or not wf:
             raise BoardError("Wayfair 配对表存在空 SKU/中文名称/WF Part Number。")
-        grouped[sku].append((cn, wf))
+        grouped[sku].append((cn, wf, fields.get("_mapping_source") or ""))
 
     products = {}
     wf_to_canonical = {}
 
     for sku, rows in grouped.items():
-        cn_values = [cn for cn, _ in rows]
+        cn_values = [cn for cn, _, _source in rows]
+        has_total_source = any(source == "total" for _cn, _wf, source in rows)
 
-        if sku == DUP_SKU_SPECIAL:
+        if sku == DUP_SKU_SPECIAL and not has_total_source:
             keep_rows = [r for r in rows if r[0] == DUP_SKU_KEEP_NAME]
             if len(keep_rows) != 1:
                 raise BoardError(
@@ -343,15 +344,14 @@ def _build_pair_products(pair_records):
             display_name = DUP_SKU_KEEP_NAME
         else:
             distinct_cn = set(cn_values)
-            if len(distinct_cn) != 1:
+            if len(distinct_cn) > 1 and not all(source == "total" for _cn, _wf, source in rows):
                 raise BoardError(
-                    "Wayfair 配对表易仓SKU %s 的中文名称冲突：%s。"
-                    % (sku, "、".join(sorted(distinct_cn)))
+                    "Wayfair 配对来源对 SKU %s 给出了多个中文名称。" % sku
                 )
-            display_name = distinct_cn.pop()
+            display_name = " / ".join(sorted(distinct_cn))
 
         wf_keys = []
-        for _cn, wf in rows:
+        for _cn, wf, _source in rows:
             previous = wf_to_canonical.get(wf)
             if previous is not None and previous != sku:
                 raise BoardError(
@@ -376,7 +376,8 @@ def _build_pair_products(pair_records):
 # 查看板快照
 # ---------------------------------------------------------------------------
 
-def build_snapshot(sales_records, after_records, pair_records, *, now, source_meta=None):
+def build_snapshot(sales_records, after_records, pair_records, *, now, source_meta=None,
+                   pairing_diagnostics=None):
     """纯函数：把飞书记录转换为 Wayfair 看板快照。"""
     now = _to_utc8(now)
     now_ym = _month_from_dt(now)
@@ -724,6 +725,10 @@ def build_snapshot(sales_records, after_records, pair_records, *, now, source_me
 
     # ------------------------------------------------------ diagnostics/counts
     diagnostics = []
+    for key, skus in sorted((pairing_diagnostics or {}).get("ambiguous", {}).items()):
+        diagnostics.append({"code": "sku_pairing_ambiguous", "message": "总表键 %s 映射多个易仓 SKU：%s（未计入）" % (key, ", ".join(skus)), "count": 1})
+    for item in (pairing_diagnostics or {}).get("name_conflicts", []):
+        diagnostics.append({"code": "sku_pairing_name_conflict", "message": "易仓 SKU %s 对应多个中文名：%s" % (item.get("sku"), ", ".join(item.get("names") or [])), "count": 1})
     diag_codes = [
         ("sales_other_shop", "非 Wayfair玺家 店铺销售行"),
         ("sales_date_invalid", "销售日期缺失/无效"),
@@ -855,25 +860,20 @@ def get_board(app_id, app_secret, *, refresh=False, now_fn=None, http=None, cach
                 token, app_token, AFTER_TABLE_ID, http=http,
                 required_fields=AFTER_REQUIRED_FIELDS,
             )
-            fetch_fields(
-                token, app_token, PAIR_TABLE_ID, http=http,
-                required_fields=PAIR_REQUIRED_FIELDS,
-            )
-
             sales_records, sales_pages = fetch_records(
                 token, app_token, SALES_TABLE_ID, http=http
             )
             after_records, after_pages = fetch_records(
                 token, app_token, AFTER_TABLE_ID, http=http
             )
-            pair_records, pair_pages = fetch_records(
-                token, app_token, PAIR_TABLE_ID, http=http
+            pair_records, pairing_diagnostics, total_sheet_rows, pair_row_count = wayfair_pairing.fetch_pair_records(
+                token, app_id, app_secret, http=http
             )
 
             source_meta = {
                 "table_name": "WAYFAIR 销售表 + 售后表 + SKU配对表",
-                "row_count": len(sales_records) + len(after_records) + len(pair_records),
-                "page_count": sales_pages + after_pages + pair_pages,
+                "row_count": len(sales_records) + len(after_records) + total_sheet_rows + pair_row_count,
+                "page_count": sales_pages + after_pages + 2,
                 "table_details": [
                     {
                         "table_name": "Wayfair 销售表",
@@ -888,10 +888,11 @@ def get_board(app_id, app_secret, *, refresh=False, now_fn=None, http=None, cach
                         "page_count": after_pages,
                     },
                     {
-                        "table_name": "Wayfair SKU配对表",
+                        "table_name": "SKU总表（主）+ SKU配对表（补缺）",
                         "table_id": PAIR_TABLE_ID,
-                        "row_count": len(pair_records),
-                        "page_count": pair_pages,
+                        "row_count": total_sheet_rows + pair_row_count,
+                        "page_count": 2,
+                        "pairing_diagnostics": pairing_diagnostics,
                     },
                 ],
             }
@@ -902,6 +903,7 @@ def get_board(app_id, app_secret, *, refresh=False, now_fn=None, http=None, cach
                 pair_records,
                 now=now,
                 source_meta=source_meta,
+                pairing_diagnostics=pairing_diagnostics,
             )
 
             cache[key] = {

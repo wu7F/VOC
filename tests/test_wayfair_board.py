@@ -399,6 +399,13 @@ class ReadonlyHttp:
         if kwargs.get("method", "GET") != "GET":
             raise AssertionError("A source table write was attempted")
         parsed = urlparse(url)
+        if "/wiki/v2/spaces/get_node" in parsed.path:
+            return {"code": 0, "data": {"node": {"obj_type": "sheet", "obj_token": "sheet-token"}}}
+        if "/sheets/v2/spreadsheets/" in parsed.path:
+            self.calls.append(("SKU_TOTAL", "values", ""))
+            return {"code": 0, "data": {"valueRange": {"values": [
+                [], ["型号", "wayfair SKU", "wayfair Part Number", "SKU中文名称", "易仓SKU"], [],
+            ]}}}
         parts = parsed.path.split("/")
         table = parts[parts.index("tables") + 1]
         resource = parts[-1]
@@ -427,7 +434,8 @@ class ReadonlyHttp:
 
 class WayfairCacheContractTests(unittest.TestCase):
     def get(self, http, cache, *, refresh=False, app_id="contract-app", secret="private-app-secret", now=NOW):
-        with patch("server.feishu.get_tenant_token", return_value="private-tenant-token"):
+        with patch("server.feishu.get_tenant_token", return_value="private-tenant-token"), \
+             patch("server.feishu.resolve_wiki_node", return_value=("sheet", "sheet-token", "sku-total")):
             return wf.get_board(app_id, secret, refresh=refresh, now_fn=lambda: now, http=http, cache=cache)
 
     def test_complete_get_pagination_and_text_or_number_quantity_schema(self):
@@ -441,7 +449,7 @@ class WayfairCacheContractTests(unittest.TestCase):
                 self.assertTrue(result["ok"])
                 self.assertEqual(shop(result)["units_known"], 3)
                 self.assertEqual({table for table, _, _ in http.calls},
-                                 {SALES_TABLE, AFTER_TABLE, PAIR_TABLE})
+                                 {SALES_TABLE, AFTER_TABLE, PAIR_TABLE, "SKU_TOTAL"})
                 self.assertIn((SALES_TABLE, "fields", "p2"), http.calls)
                 self.assertIn((SALES_TABLE, "records", "p2"), http.calls)
 
@@ -510,9 +518,14 @@ class WayfairCacheContractTests(unittest.TestCase):
                 else:
                     http.records[PAIR_TABLE].append(pair("B", "WF-A", "乙"))
                 result = self.get(http, cache, refresh=True)
-                self.assertTrue(result["stale"])
-                self.assertEqual(result["teams"], old["teams"])
-                self.assertEqual(result["aftersale"]["total"], old["aftersale"]["total"])
+                if broken == "schema":
+                    self.assertTrue(result["stale"])
+                    self.assertEqual(result["teams"], old["teams"])
+                    self.assertEqual(result["aftersale"]["total"], old["aftersale"]["total"])
+                else:
+                    self.assertFalse(result["stale"])
+                    self.assertGreaterEqual(result["aftersale"]["total"]["denominator"], 0)
+                    self.assertTrue(any(d["code"] == "sku_pairing_ambiguous" for d in result["diagnostics"]))
 
     def test_incomplete_pagination_cannot_be_presented_or_cached_as_success(self):
         http, cache = ReadonlyHttp(), {}

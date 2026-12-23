@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
-from . import adapters, feishu, bitable_board, component_sales
+from . import adapters, feishu, bitable_board, component_sales, wayfair_pairing
 from .sales_lock import try_lock
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -115,15 +115,21 @@ def _text(value) -> str:
     return "" if value is None else str(value).strip()
 
 
-def _optional_sku_display_names(token: str) -> dict[str, str]:
-    """Read the shared SKU pairing names; failure must not block dashboard refresh."""
-    try:
-        paired, _, _ = bitable_board.fetch_pairing(token, bitable_board.DEFAULT_APP_TOKEN)
-    except Exception:
-        return {}
-    names = {str(sku): _text(item.get("display_name"))
-             for sku, item in paired.items()
-             if str(sku).strip() and _text(item.get("display_name"))}
+def _optional_sku_display_names(token: str, app_id: str, app_secret: str) -> dict[str, str]:
+    """Read authoritative total-sheet names plus pairing-table gap fills.
+
+    Read errors intentionally propagate: refresh must retain its last successful
+    snapshot instead of silently replacing these labels with an older source.
+    """
+    paired, _pairing_diagnostics, _total_rows, _pair_rows = wayfair_pairing.fetch_pair_records(
+        token, app_id, app_secret)
+    names = {}
+    for rec in paired:
+        fields = rec.get("fields") or {}
+        sku = _text(fields.get("易仓SKU"))
+        name = _text(fields.get("SKU中文名称"))
+        if sku and name:
+            names[sku] = name
     for component, canonical in component_sales.COMPONENT_ALIASES.items():
         if not names.get(canonical) and names.get(component):
             names[canonical] = names[component]
@@ -1417,7 +1423,7 @@ def _build_live_snapshot(app_id: str, app_secret: str,
                                          po_inbound_qty=po_inbound_qty,
                                          shipment_pos=shipment_pos,
                                          wayfair_sales_order_numbers=wayfair_sales_order_numbers)
-    sku_names = _optional_sku_display_names(token)
+    sku_names = _optional_sku_display_names(token, app_id, app_secret)
     for dashboard in (default_view, estimated_view):
         _attach_sku_display_names(dashboard, sku_names)
     visible_skus = {_text(row.get("product_sku")) for row in default_view.get("batches", [])}
