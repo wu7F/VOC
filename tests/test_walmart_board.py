@@ -30,22 +30,33 @@ class WalmartBoardTests(unittest.TestCase):
 
     def test_iso_and_excel_serial_months_are_taipei_months(self):
         self.assertEqual(w._month_from_after("2026-11-30T22:53:44Z"), "2026-12")
+        self.assertEqual(w._month_from_after("2026/7/9"), "2026-07")
         self.assertEqual(w._month_from_after(46350), "2026-11")
+        self.assertIsNone(w._month_from_after(""))
+
+    def test_sheet_reader_requests_evaluated_values(self):
+        seen = []
+        def fake_http(url, headers):
+            seen.append(url)
+            return {"data": {"valueRange": {"values": [["J 列计算结果"]]}}}
+        values = w._sheet_values_calculated("token", "spreadsheet", "sheet", http=fake_http)
+        self.assertIn("valueRenderOption=ToString", seen[0])
+        self.assertEqual(values[0][0], "J 列计算结果")
 
     def test_mapping_exact_sku_carry_forward_t01_unknown_and_missing_reason(self):
         tabs = {
-            "26.11": {"header": ["店铺", "退货退款日期", "退货退款商品SKU"], "walmart_rows": [
-                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU-A\n", "_row": 8},
-                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU-A", "_row": 8},
-                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU A", "_row": 9},
-                {"店铺": "Walmart 喜宸", "退货退款日期": 46350, "退货退款商品SKU": "SKU-A", "_row": 9},
+            "26.11": {"header": ["店铺", "退货退款日期", "退货退款商品SKU", "归因", "内容要点-文本格式"], "walmart_rows": [
+                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU-A\n", "归因": "I 列值", "内容要点-文本格式": "J 计算值", "_row": 8},
+                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU-A", "归因": "I 列值", "内容要点-文本格式": "J 计算值", "_row": 8},
+                {"店铺": "Walmart Korner", "退货退款日期": "2026-11-18T12:00:00Z", "退货退款商品SKU": "SKU A", "归因": "I 列值", "内容要点-文本格式": "J 计算值", "_row": 9},
+                {"店铺": "Walmart 喜宸", "退货退款日期": 46350, "退货退款商品SKU": "SKU-A", "归因": "I 列值", "内容要点-文本格式": "喜宸原因", "_row": 9},
                 {"店铺": "Walmart Southwest", "退货退款日期": 46350, "退货退款商品SKU": "SKU-T01-A", "_row": 10},
                 {"店铺": "Walmart New Shop", "退货退款日期": 46350, "退货退款商品SKU": "SKU-A", "_row": 11},
                 {"店铺": "Temu Shop", "退货退款日期": 46350, "退货退款商品SKU": "SKU-A", "_row": 12},
             ]},
             # The real 26.12 sheet has no 归因 column; valid rows must say 未注明.
             "26.12": {"header": ["店铺", "退货退款日期", "退货退款商品SKU"], "walmart_rows": [
-                {"店铺": "Walmart Southwest", "退货退款日期": "2026-12-10T00:00:00Z", "退货退款商品SKU": "SKU-B", "归因": "安装问题", "_row": 5},
+                {"店铺": "Walmart Southwest", "退货退款日期": "2026-12-10T00:00:00Z", "退货退款商品SKU": "SKU-B", "归因": "I 列值不能回落", "_row": 5},
                 {"店铺": "Walmart Korner", "退货退款日期": "2026-12-11T00:00:00Z", "退货退款商品SKU": "  ", "归因": "", "_row": 6},
                 {"店铺": "Walmart Korner", "退货退款日期": "", "退货退款商品SKU": "", "_row": 7},
             ]},
@@ -60,7 +71,9 @@ class WalmartBoardTests(unittest.TestCase):
         self.assertEqual(shops["Southwest"]["months"]["2026-12"]["numerator"], 0)
         reasons = out["walmart"]["reasons"]
         self.assertEqual(sum(x["count"] for x in reasons if x["store"] == "korner"), 2)
+        self.assertEqual({x["reason"] for x in reasons if x["store"] == "korner"}, {"J 计算值"})
         self.assertIn("未注明", {x["reason"] for x in reasons})
+        self.assertNotIn("I 列值不能回落", {x["reason"] for x in reasons})
         counts = {x["code"]: x["count"] for x in out["diagnostics"]}
         self.assertEqual(counts["return_carried_forward"], 1)
         self.assertEqual(counts["unknown_after_store"], 1)

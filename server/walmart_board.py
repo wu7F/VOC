@@ -7,6 +7,7 @@ import math
 import re
 import threading
 import time
+import urllib.parse
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
@@ -50,7 +51,10 @@ def _month_from_after(v):
             return dt.strftime("%Y-%m")
         s = str(v).strip()
         if not s: return None
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            dt = datetime.strptime(s, "%Y/%m/%d")
         if dt.tzinfo is None: dt = dt.replace(tzinfo=UTC8)
         return dt.astimezone(UTC8).strftime("%Y-%m")
     except (ValueError, OverflowError): return None
@@ -76,6 +80,18 @@ def _empty(now, error, diagnostics=None):
 def _sales_rows(records):
     """Flatten Bitable record envelopes to their fields for the pure aggregator."""
     return [record.get("fields") or {} for record in records or [] if isinstance(record, dict)]
+
+
+def _sheet_values_calculated(token, spreadsheet_token, sheet_id, http=None):
+    """Read evaluated cell values, not formula expressions, from a Feishu sheet."""
+    http = http or feishu._http_json
+    rng = urllib.parse.quote(sheet_id, safe="")
+    url = "%s/sheets/v2/spreadsheets/%s/values/%s?valueRenderOption=ToString" % (
+        feishu._OPEN, urllib.parse.quote(spreadsheet_token, safe=""), rng)
+    j = http(url, headers={"Authorization": "Bearer " + token})
+    values = ((j.get("data") or {}).get("valueRange") or {}).get("values") or []
+    width = max((len(row) for row in values), default=0)
+    return [list(row) + [""] * (width - len(row)) for row in values]
 
 
 def build_snapshot(sales_rows, tabs, now=None):
@@ -113,7 +129,7 @@ def build_snapshot(sales_rows, tabs, now=None):
         month_number = int(match.group(1))
         if not 1 <= month_number <= 12: continue
         header = sheet.get("header") or []
-        has_reason = "归因" in header
+        has_reason = "内容要点-文本格式" in header
         for row in sheet.get("walmart_rows") or []:
             store_name = _text(row.get("店铺"))
             if not store_name.casefold().startswith("walmart"): continue
@@ -132,7 +148,7 @@ def build_snapshot(sales_rows, tabs, now=None):
             if not month:
                 note("return_invalid_date", title, row, sku, "退货退款日期无法解析"); continue
             if not has_reason: reason = "未注明"
-            else: reason = _text(row.get("归因")) or "未注明"
+            else: reason = _text(row.get("内容要点-文本格式")) or "未注明"
             # Attach to the closest prior month with sales for this store/SKU.
             candidate = month
             if sales.get((store, sku, candidate), 0) <= 0:
@@ -175,7 +191,7 @@ def _read_live(token, http=None):
     for sh in feishu._sheets_of(token,AFTERSALE_SPREADSHEET):
         title=_text(sh.get("title")); match=SHEET_RE.fullmatch(title)
         if not match: continue
-        values=feishu._sheet_values(token,AFTERSALE_SPREADSHEET,sh.get("sheet_id") or "")
+        values=_sheet_values_calculated(token,AFTERSALE_SPREADSHEET,sh.get("sheet_id") or "",http=http)
         if not values: tabs[title]={"header":[],"walmart_rows":[]}; continue
         h=adapters.find_header_row(values[:15]); header=adapters.make_cols(values[h]); rows=[]
         for raw in values[h+1:]:
