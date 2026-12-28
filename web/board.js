@@ -1775,14 +1775,13 @@
     });
 
     // SKU 明细表。点击行选择 SKU；模糊搜索只筛选本店表格行。
-    h += '<div class="cols"><div class="card"><h3>' + esc(month) +
+    h += '<div class="amazon-month-cols"><div class="amazon-month-list card"><h3>' + esc(month) +
       ' SKU 明细</h3><p>点击产品行查看该 SKU 的售后历史与月度售后率；列表按所选月份售后率从高到低，同率按售后记录数从多到少，无率排最后。</p>' +
       '<div class="flt sku-table-controls"><label for="sku-search">搜索 SKU</label>' +
       '<input id="sku-search" type="search" data-bind="sku-search" value="' + esc(skuSearch) +
       '" placeholder="模糊搜索中文名称、SKU编码或 WF Part Number" autocomplete="off" aria-label="模糊搜索本店SKU">' +
       '<span class="sku-search-count">' + visibleSkuIndices.length + ' / ' + skus.length + ' 个SKU</span></div>' +
-      '<div class="sku-table-scroll"><table class="sk"><thead><tr><th>SKU名称 / 编码</th><th>WF Part Number</th><th>销量</th><th>售后</th><th>售后率</th>' +
-      '</tr></thead><tbody>';
+      '<ul class="amazon-sku-list">';
     var aftersaleConnected = !!(snapshot.aftersale && snapshot.aftersale.connected);
     var skuStoreMonth = (snapshot.aftersale && snapshot.aftersale.sku_store_month) || [];
     function skuStoreMonthRow(s) {
@@ -1805,16 +1804,16 @@
         ? fmtUnits(asRow.numerator) : '—';
       var asRateCell = asRow && asRow.rate !== null && asRow.rate !== undefined
         ? fmtRate(asRow.rate) : '—';
-      return '<tr data-bind="sku-row" data-i="' + i + '" class="' +
-        (isSelected ? 'on' : '') + '"><td><span class="dot" style="background:' +
-        color(i) + '"></span>' + renderSkuLabelHtml(s.sku, s.display_name) + '</td><td>' + esc(s.wf_part_number || '') +
-        '</td><td>' + (v === null || v === undefined ? '—' : fmtUnits(v)) +
-        '</td><td>' + asNumCell + '</td><td class="rate-emphasis">' + asRateCell + '</td></tr>';
-    }).join('') + (visibleSkuIndices.length ? '' : '<tr class="sku-search-empty-row"><td colspan="5" class="nac">没有匹配的 SKU</td></tr>') +
-      '</tbody></table></div></div>';
+      return '<li><button type="button" data-bind="sku-row" data-i="' + i + '" aria-pressed="' +
+        (isSelected ? 'true' : 'false') + '" class="' + (isSelected ? 'on' : '') + '">' + renderSkuLabelHtml(s.sku, s.display_name) +
+        '<span class="amazon-sku-metrics">销量 ' + (v === null || v === undefined ? '—' : fmtUnits(v)) +
+        ' · 售后 ' + asNumCell + (s.wf_part_number ? ' · WF Part ' + esc(s.wf_part_number) : '') +
+        '</span><span class="rate-emphasis">' + asRateCell + '</span></button></li>';
+    }).join('') + (visibleSkuIndices.length ? '' : '<li class="sku-search-empty-row nac">没有匹配的 SKU</li>') +
+      '</ul></div>';
 
     // 右侧卡片区域
-    h += '<div>';
+    h += '<div class="amazon-month-detail-panel">';
 
     // ① 月度售后率：显示该店该 SKU 的完整确认历史，当前所选月份若无记录仍保持未知。
     h += '<div class="card"><h3>① ' + esc(skuDisplayName || '') + ' (' + esc(sku.sku) + ') 月度售后率</h3>';
@@ -2080,7 +2079,7 @@
         if (items.length) h += '<table class="sk"><thead><tr><th>售后原因</th><th>数量</th><th>占比</th></tr></thead><tbody>' + items.sort(function(a,b){return b.count-a.count;}).map(function(item){return '<tr><td>' + esc(item.category) + ' ×' + fmtUnits(item.count) + '</td><td>' + fmtUnits(item.count) + '</td><td>' + fmtRate(item.share) + '</td></tr>';}).join('') + '</tbody></table>';
         h += '<h4>月度售后率</h4>' + renderLineChartHtml([{name:state.walmartSku,color:color(0),values:values}],months,{fmt:fmtRate,mark:months.indexOf(month),label:state.walmartSku+' 月度售后率折线图'}) + '</div>';
       } else h += '<div class="warnbox">请选择 SKU 查看售后原因和月度趋势。</div>';
-      h += '</div></div>';
+    h += '</div></div>';
       return h;
     }
     h += '<table class="hm"><thead><tr><th>店铺</th>' + months.map(function (m) { return '<th>' + monthLabel(m) + '</th>'; }).join('') + '<th>累计销量</th><th>合计售后率</th></tr></thead><tbody>';
@@ -2573,12 +2572,12 @@
       var emptyRow = mainEl.querySelector('.sku-search-empty-row');
       if (emptyRow) emptyRow.hidden = visible.length > 0;
       if (!visible.length && !emptyRow) {
-        var tbody = mainEl.querySelector('.sku-table-scroll tbody');
-        if (tbody) {
-          emptyRow = document.createElement('tr');
-          emptyRow.className = 'sku-search-empty-row';
-          emptyRow.innerHTML = '<td colspan="5" class="nac">没有匹配的 SKU</td>';
-          tbody.appendChild(emptyRow);
+        var skuList = mainEl.querySelector('.amazon-sku-list');
+        if (skuList) {
+          emptyRow = document.createElement('li');
+          emptyRow.className = 'sku-search-empty-row nac';
+          emptyRow.textContent = '没有匹配的 SKU';
+          skuList.appendChild(emptyRow);
         }
       } else if (visible.length && emptyRow && emptyRow.parentNode) {
         emptyRow.parentNode.removeChild(emptyRow);

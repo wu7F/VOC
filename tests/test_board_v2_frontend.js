@@ -310,17 +310,15 @@ function ok(cond, msg) {
     await detailBoard.click({ 'data-bind': 'matrix-cell', 'data-shop': 'xingshan_US', 'data-month': '2026-04' });
     const detail = detailBoard.elements.main.innerHTML;
 
-    const scrollStart = detail.indexOf('<div class="sku-table-scroll">');
-    const tableStart = detail.indexOf('<table class="sk">');
-    const tableEnd = tableStart >= 0 ? detail.indexOf('</table>', tableStart) : -1;
-    const wrapperEnd = tableEnd >= 0 ? detail.indexOf('</div>', tableEnd) : -1;
-    const rightColumn = detail.indexOf('<div><div class="card"><h3>①', tableEnd >= 0 ? tableEnd : 0);
-    ok(scrollStart !== -1, 'detail should wrap table.sk in div.sku-table-scroll');
-    ok(tableStart !== -1 && scrollStart !== -1 && scrollStart < tableStart, 'scroll wrapper should open before SKU table');
-    ok(wrapperEnd !== -1 && rightColumn !== -1 && wrapperEnd < rightColumn, 'scroll wrapper should close before right chart column');
+    const listStart = detail.indexOf('<div class="amazon-month-list card">');
+    const skuListStart = detail.indexOf('<ul class="amazon-sku-list">', listStart);
+    const listEnd = detail.indexOf('</ul></div>', skuListStart);
+    const rightColumn = detail.indexOf('<div class="amazon-month-detail-panel"><div class="card"><h3>①', skuListStart);
+    ok(listStart !== -1 && skuListStart > listStart, 'detail should use Amazon-style SKU list card');
+    ok(listEnd !== -1 && rightColumn !== -1 && listEnd < rightColumn, 'SKU list should close before the right detail panel');
     ok(detail.includes(longA.sku), 'long synthetic SKU value should be retained');
     ok(detail.includes(longA.display_name), 'long synthetic Chinese name should be retained');
-    ok(detail.includes('<th>SKU名称 / 编码</th><th>WF Part Number</th>'), 'matched Chinese SKU name and code share the primary detail column');
+    ok(detail.includes('amazon-sku-name') && detail.includes('amazon-sku-code'), 'matched Chinese SKU name and code use Amazon two-line SKU labels');
     ok(detail.includes('已选 SKU中文名称'), 'selected product KPI should present the paired Chinese name first');
     ok(detail.includes(longA.wf_part_number), 'long synthetic WF part number should be retained');
     ok(detail.includes('data-bind="sku-row" data-i="0"') && detail.includes('data-bind="sku-row" data-i="1"'),

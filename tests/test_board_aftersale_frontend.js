@@ -170,8 +170,8 @@ ok(detailHtml.includes('<td>2026-04</td><td>5</td><td>50</td><td>10.00%</td>'),
   ok(!detailHtml.includes('未注明原因'), '其他SKU的原因不得混入当前SKU结果');
   ok(!detailHtml.includes('售后分子和原因尚未接入多维表格，售后率显示'),
     'confirmed snapshot detail must not retain the old after-sale-unavailable placeholder');
-  const skuRow = detailHtml.match(/<tr[^>]*data-bind="sku-row"[\s\S]*?<\/tr>/);
-  ok(skuRow && /<td>5<\/td><td class="rate-emphasis">10\.00%/.test(skuRow[0]),
+  const skuRow = detailHtml.match(/<button[^>]*data-bind="sku-row" data-i="0"[^>]*>[\s\S]*?<\/button>/);
+  ok(skuRow && /销量 1 · 售后 5/.test(skuRow[0]) && /<span class="rate-emphasis">10\.00%/.test(skuRow[0]),
     'SKU table after-sale numerator and rate must match selected store/month/SKU snapshot row');
 
   // Missing snapshot SKU rows stay unknown, never silently become zero.
@@ -180,8 +180,8 @@ ok(detailHtml.includes('<td>2026-04</td><td>5</td><td>50</td><td>10.00%</td>'),
   const missingSkuBoard = await createBoard([response(missingSkuSnapshot)]);
   await missingSkuBoard.click({ 'data-bind': 'matrix-cell', 'data-shop': 'xingshan_US', 'data-month': '2026-04' });
   const missingSkuDetail = missingSkuBoard.elements.main.innerHTML;
-  const missingSkuRow = missingSkuDetail.match(/<tr[^>]*data-bind="sku-row"[\s\S]*?<\/tr>/);
-  ok(missingSkuRow && /<td>—<\/td><td class="rate-emphasis">—<\/td>/.test(missingSkuRow[0]),
+  const missingSkuRow = missingSkuDetail.match(/<button[^>]*data-bind="sku-row" data-i="0"[^>]*>[\s\S]*?<\/button>/);
+  ok(missingSkuRow && /销量 1 · 售后 —/.test(missingSkuRow[0]) && /<span class="rate-emphasis">—<\/span>/.test(missingSkuRow[0]),
     'missing matched SKU row should stay unknown in both table cells');
   ok(!/(?:>|\s)0(?:\.00)?%/.test(missingSkuRow ? missingSkuRow[0] : ''),
     'missing SKU snapshot row must never be rendered as a 0% rate');
