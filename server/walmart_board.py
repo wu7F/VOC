@@ -99,7 +99,7 @@ def _sheet_values_calculated(token, spreadsheet_token, sheet_id, http=None):
     return [list(row) + [""] * (width - len(row)) for row in values]
 
 
-def build_snapshot(sales_rows, tabs, now=None):
+def build_snapshot(sales_rows, tabs, now=None, pair_map=None):
     """纯聚合入口；tabs 是 {sheet_title: {header, walmart_rows}}。"""
     now = now or datetime.now(UTC8)
     diag = defaultdict(int)
@@ -182,7 +182,7 @@ def build_snapshot(sales_rows, tabs, now=None):
             for month in months:
                 denom=sales.get((store,sku,month),0); numer=returns.get((store,sku,month),0)
                 if denom or numer:
-                    sku_rows.append({"store":store,"sku":sku,"month":month,"numerator":numer,"denominator":denom,"rate":round(numer*100/denom,6) if denom else None})
+                    sku_rows.append({"store":store,"sku":sku,"display_name":(pair_map or {}).get(sku, {}).get("display_name", ""),"month":month,"numerator":numer,"denominator":denom,"rate":round(numer*100/denom,6) if denom else None})
                     for (s,k,m,reason),count in reason_counts.items():
                         if (s,k,m)==(store,sku,month): reason_rows.append({"store":store,"sku":sku,"month":month,"reason":reason,"count":count})
         shops.append({"account":store,"display_name":store,"label":STORE_LABELS[store],"months":store_month,"sku_month":[r for r in sku_rows if r["store"]==store]})
@@ -222,7 +222,13 @@ def get_board(app_id, app_secret, *, refresh=False, now_fn=None, http=None, cach
         try:
             token=feishu.get_tenant_token(app_id,app_secret)
             sales,tabs=_read_live(token,http=http)
-            snapshot=build_snapshot(sales,tabs,now)
+            try:
+                pair_map, _, _ = bitable_board.fetch_pairing(token, APP_TOKEN, http=http)
+            except Exception:
+                # Pairing names are presentation metadata only; an unavailable pairing table
+                # must not change Walmart counts or block its snapshot.
+                pair_map = {}
+            snapshot=build_snapshot(sales,tabs,now,pair_map=pair_map)
             cache[key]={"snapshot":copy.deepcopy(snapshot),"expires":time.time()+CACHE_TTL}
             return copy.deepcopy(snapshot)
         except Exception as exc:

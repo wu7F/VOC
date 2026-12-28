@@ -34,6 +34,16 @@ class WalmartBoardTests(unittest.TestCase):
         self.assertEqual(w._month_from_after(46350), "2026-11")
         self.assertIsNone(w._month_from_after(""))
 
+    def test_pairing_name_is_presentation_only(self):
+        plain = w.build_snapshot(self.sales, {}, self.now)
+        named = w.build_snapshot(self.sales, {}, self.now,
+            pair_map={"SKU-A": {"sku": "SKU-A", "display_name": "配对名称"}})
+        plain_row = next(r for r in plain["walmart"]["sku_month"] if r["sku"] == "SKU-A")
+        named_row = next(r for r in named["walmart"]["sku_month"] if r["sku"] == "SKU-A")
+        self.assertEqual(named_row["display_name"], "配对名称")
+        self.assertEqual({k: v for k, v in named_row.items() if k != "display_name"},
+                         {k: v for k, v in plain_row.items() if k != "display_name"})
+
     def test_sheet_reader_requests_formatted_computed_values(self):
         seen = []
         def fake_http(url, headers):

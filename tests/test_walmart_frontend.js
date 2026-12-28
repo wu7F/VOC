@@ -32,7 +32,7 @@ assert(html.includes('3.64%'));
 assert(html.includes('数据诊断'));
 const detail = board.renderWalmartHtml(snapshot, {shop:'korner', walmartMonth:'2026-12'});
 assert(detail.includes('SKU-1'));
-assert(detail.includes('未注明 ×1'));
+assert(detail.includes('归因 1 类'));
 assert(detail.includes('data-bind="walmart-back"'));
 const skuDetail = board.renderWalmartHtml(snapshot, {shop:'korner', walmartMonth:'2026-12', walmartSku:'SKU-1'});
 assert(skuDetail.includes('月度售后率折线图'));
