@@ -150,6 +150,16 @@
     return text.indexOf(q) >= 0;
   }
 
+  // Match Amazon's two-line SKU presentation wherever a catalog name is available.
+  // When a platform has no catalog name in its snapshot, keep the SKU code readable.
+  function renderSkuLabelHtml(sku, displayName) {
+    var code = String(sku || '');
+    var name = String(displayName || '').trim();
+    if (!name || name === code) name = code || '—';
+    return '<span class="amazon-sku-label"><span class="amazon-sku-name">' + esc(name) +
+      '</span>' + (code ? '<span class="amazon-sku-code">' + esc(code) + '</span>' : '') + '</span>';
+  }
+
   function findShop(snapshot, account) {
     var teams = snapshot.teams || [];
     for (var i = 0; i < teams.length; i++) {
@@ -855,10 +865,9 @@
         values: values
       }];
       var metadataName = aggregated.names[item.sku];
-      var displayName = (metadataName && metadataName !== item.sku) ? metadataName + '（' + item.sku + '）' : item.sku;
       var overall = productRateSummary(item);
-      var label = (wayfair ? 'Wayfair ' : '全部亚马逊 ') + displayName + ' 售后率折线图';
-      h += '<div class="card product-card"><h3>' + esc(displayName) + '</h3>' +
+      var label = (wayfair ? 'Wayfair ' : '全部亚马逊 ') + (metadataName || item.sku) + ' 售后率折线图';
+      h += '<div class="card product-card"><h3>' + renderSkuLabelHtml(item.sku, metadataName) + '</h3>' +
         '<div class="product-overall-rate">累计售后率 <strong>' + fmtRate(overall.rate) + '</strong></div>' +
         '<div class="chart" data-chart="rate" data-product-chart="1" data-sku="' + esc(item.sku) + '">' +
         renderLineChartHtml(series, months, { fmt: fmtRate, label: label, product: true }) +
@@ -938,7 +947,6 @@
       h += '<ul class="amazon-sku-list">';
       candidates.forEach(function (item) {
         var name = aggregated.names[item.sku];
-        var displayName = (name && name !== item.sku) ? name : item.sku;
         var isOn = selected && String(selected.sku) === String(item.sku);
         var rec = item.months[month];
         var numText = rec && rec.numerator !== null ? fmtUnits(rec.numerator) : '—';
@@ -946,8 +954,7 @@
         var rateText = rec && rec.rate !== null && rec.rate !== undefined ? fmtRate(rec.rate) : '—';
         h += '<li><button type="button" data-bind="amazon-sku" data-sku="' + esc(item.sku) + '" aria-pressed="' +
           (isOn ? 'true' : 'false') + '" class="' + (isOn ? 'on' : '') + '">' +
-          '<span class="amazon-sku-name">' + esc(displayName) + '</span>' +
-          '<span class="amazon-sku-code">' + esc(item.sku) + '</span>' +
+          renderSkuLabelHtml(item.sku, name) +
           '<span class="amazon-sku-metrics">售后记录 ' + numText + ' 条 · 销量 ' + denText + '</span>' +
           '<span class="rate-emphasis">' + rateText + '</span>' +
           '</button></li>';
@@ -960,9 +967,8 @@
       h += '<div class="warnbox">请选择产品查看该月售后原因与月度售后率。</div>';
     } else {
       var selName = aggregated.names[selected.sku];
-      var selDisplay = (selName && selName !== selected.sku) ? selName + '（' + selected.sku + '）' : selected.sku;
       var selRec = selected.months[month];
-      h += '<div class="card"><h3>' + esc(selDisplay) + ' · ' + esc(month || '') + ' 售后原因</h3>';
+      h += '<div class="card"><h3>' + renderSkuLabelHtml(selected.sku, selName) + ' · ' + esc(month || '') + ' 售后原因</h3>';
       h += '<p>跨店铺合计 · ' + esc(month || '') + ' · 售后记录 ' + fmtUnits(selRec ? selRec.numerator : null) +
         ' 条 / 售后有效销量分母 ' + fmtUnits(selRec ? selRec.denominator : null) +
         ' · 售后率 ' + fmtRate(selRec ? selRec.rate : null) + '</p>';
@@ -1347,7 +1353,7 @@
       return compareRateRows(independentSkuSummary(a), independentSkuSummary(b));
     });
     skus.forEach(function (sku) {
-      h += '<tr><td class="n">' + esc(sku) + '</td>';
+      h += '<tr><td class="n">' + renderSkuLabelHtml(sku, '') + '</td>';
       months.forEach(function (month) {
         var cell = null;
         skuRows.forEach(function (row) { if (row.sku === sku && row.month === month) cell = row; });
@@ -1385,7 +1391,7 @@
     if (selectedMonth) {
       h += '<p>该月有售后的 SKU（按该月售后率从高到低；同率按售后记录数从多到少）</p><div class="chip-row">' + monthSkus.map(function (sku) {
         var skuMonth = skuRows.filter(function (row) { return row && row.sku === sku && row.month === selectedMonth; })[0];
-        return '<button type="button" data-bind="independent-sku" data-sku="' + esc(sku) + '" class="chip' + (selectedSku === sku ? ' active' : '') + '"><span>' + esc(sku) + '</span><strong class="rate-emphasis">' + fmtRate(rateNumber(skuMonth)) + '</strong></button>';
+        return '<button type="button" data-bind="independent-sku" data-sku="' + esc(sku) + '" class="chip' + (selectedSku === sku ? ' active' : '') + '">' + renderSkuLabelHtml(sku, '') + '<strong class="rate-emphasis">' + fmtRate(rateNumber(skuMonth)) + '</strong></button>';
       }).join('') + '</div>';
     }
     var reasonRows = selectedSku
@@ -1409,7 +1415,7 @@
       }) }];
     }
     var independentChartLabel = (selectedSku || '全部 SKU') + ' 月度售后率折线图';
-    h += '<div class="card"><h3>' + esc(selectedSku || '全部 SKU') + ' 月度售后率</h3>' +
+    h += '<div class="card"><h3>' + (selectedSku ? renderSkuLabelHtml(selectedSku, '') : '全部 SKU') + ' 月度售后率</h3>' +
       '<p>分母为 0、缺失或未知的月份留空断线，不按 0% 绘制。</p><div class="chart" data-chart="rate">' +
       renderLineChartHtml(independentRateSeries, months, { fmt: fmtRate,
         mark: selectedMonth ? months.indexOf(selectedMonth) : -1, label: independentChartLabel }) + '</div></div>';
@@ -1773,7 +1779,7 @@
       '<input id="sku-search" type="search" data-bind="sku-search" value="' + esc(skuSearch) +
       '" placeholder="模糊搜索中文名称、SKU编码或 WF Part Number" autocomplete="off" aria-label="模糊搜索本店SKU">' +
       '<span class="sku-search-count">' + visibleSkuIndices.length + ' / ' + skus.length + ' 个SKU</span></div>' +
-      '<div class="sku-table-scroll"><table class="sk"><thead><tr><th>SKU中文名称</th><th>SKU编码</th><th>WF Part Number</th><th>销量</th><th>售后</th><th>售后率</th>' +
+      '<div class="sku-table-scroll"><table class="sk"><thead><tr><th>SKU名称 / 编码</th><th>WF Part Number</th><th>销量</th><th>售后</th><th>售后率</th>' +
       '</tr></thead><tbody>';
     var aftersaleConnected = !!(snapshot.aftersale && snapshot.aftersale.connected);
     var skuStoreMonth = (snapshot.aftersale && snapshot.aftersale.sku_store_month) || [];
@@ -1799,11 +1805,10 @@
         ? fmtRate(asRow.rate) : '—';
       return '<tr data-bind="sku-row" data-i="' + i + '" class="' +
         (isSelected ? 'on' : '') + '"><td><span class="dot" style="background:' +
-        color(i) + '"></span>' + esc(s.display_name || '（未配对名称）') + '</td><td class="sku-code">' +
-        esc(s.sku) + '</td><td>' + esc(s.wf_part_number || '') +
+        color(i) + '"></span>' + renderSkuLabelHtml(s.sku, s.display_name) + '</td><td>' + esc(s.wf_part_number || '') +
         '</td><td>' + (v === null || v === undefined ? '—' : fmtUnits(v)) +
         '</td><td>' + asNumCell + '</td><td class="rate-emphasis">' + asRateCell + '</td></tr>';
-    }).join('') + (visibleSkuIndices.length ? '' : '<tr class="sku-search-empty-row"><td colspan="6" class="nac">没有匹配的 SKU</td></tr>') +
+    }).join('') + (visibleSkuIndices.length ? '' : '<tr class="sku-search-empty-row"><td colspan="5" class="nac">没有匹配的 SKU</td></tr>') +
       '</tbody></table></div></div>';
 
     // 右侧卡片区域
@@ -2045,14 +2050,14 @@
       h += '<table class="sk"><thead><tr><th>仓库 SKU</th><th>销量</th><th>售后行数</th><th>售后率</th><th>归因</th></tr></thead><tbody>';
       rows.sort(function (a, b) { return String(a.sku).localeCompare(String(b.sku)); }).forEach(function (r) {
         var reasons = (data.reasons || []).filter(function (x) { return x.store === r.store && x.sku === r.sku && x.month === r.month; }).map(function (x) { return x.reason + ' ×' + x.count; }).join('、') || '未注明';
-        h += '<tr><td class="sku-code"><button data-bind="walmart-sku" data-sku="' + esc(r.sku) + '">' + esc(r.sku) + '</button></td><td>' + fmtUnits(r.denominator) + '</td><td>' + fmtUnits(r.numerator) + '</td><td class="rate-emphasis">' + fmtRate(r.rate) + '</td><td>' + esc(reasons) + '</td></tr>';
+        h += '<tr><td><button data-bind="walmart-sku" data-sku="' + esc(r.sku) + '">' + renderSkuLabelHtml(r.sku, r.display_name) + '</button></td><td>' + fmtUnits(r.denominator) + '</td><td>' + fmtUnits(r.numerator) + '</td><td class="rate-emphasis">' + fmtRate(r.rate) + '</td><td>' + esc(reasons) + '</td></tr>';
       });
       if (!rows.length) h += '<tr><td colspan="5">该店该月无销量 SKU</td></tr>';
       h += '</tbody></table>';
       if (state.walmartSku) {
         var history = (data.sku_month || []).filter(function (r) { return r.store === state.shop && r.sku === state.walmartSku; });
         var values = months.map(function (m) { var r = history.filter(function (x) { return x.month === m; })[0]; return r && r.denominator ? r.rate : null; });
-        h += '<h3>' + esc(state.walmartSku) + ' 月度售后率</h3>' + renderLineChartHtml([{name:state.walmartSku,color:color(0),values:values}],months,{fmt:fmtRate,mark:months.indexOf(month),label:state.walmartSku+' 月度售后率折线图'});
+        h += '<h3>' + renderSkuLabelHtml(state.walmartSku, '') + ' 月度售后率</h3>' + renderLineChartHtml([{name:state.walmartSku,color:color(0),values:values}],months,{fmt:fmtRate,mark:months.indexOf(month),label:state.walmartSku+' 月度售后率折线图'});
         var grouped = Object.create(null);
         (data.reasons || []).forEach(function (r) { if (r.store === state.shop && r.sku === state.walmartSku && r.month === month) grouped[r.reason]=(grouped[r.reason]||0)+r.count; });
         var total = Object.keys(grouped).reduce(function (sum,k) { return sum+grouped[k]; },0);
@@ -2555,7 +2560,7 @@
         if (tbody) {
           emptyRow = document.createElement('tr');
           emptyRow.className = 'sku-search-empty-row';
-          emptyRow.innerHTML = '<td colspan="6" class="nac">没有匹配的 SKU</td>';
+          emptyRow.innerHTML = '<td colspan="5" class="nac">没有匹配的 SKU</td>';
           tbody.appendChild(emptyRow);
         }
       } else if (visible.length && emptyRow && emptyRow.parentNode) {

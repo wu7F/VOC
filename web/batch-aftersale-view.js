@@ -9,6 +9,13 @@
     return name && name !== code ? `${name}（${code}）` : code;
   }
 
+  function formatSkuLabelHtml(sku, displayName) {
+    const code = String(sku || ''), name = String(displayName || '').trim();
+    const label = name && name !== code ? name : (code || '—');
+    const safe = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    return `<span class="sku-label"><span class="sku-label-name">${safe(label)}</span>${code ? `<span class="sku-label-code">${safe(code)}</span>` : ''}</span>`;
+  }
+
   function skuSearchText(row) {
     return `${row.receiving_code || ''} ${row.po || ''} ${row.product_sku || ''} ${row.display_name || ''}`.toLowerCase();
   }
@@ -119,7 +126,7 @@
       (b.metric.after || 0) - (a.metric.after || 0) || a.product_sku.localeCompare(b.product_sku, 'zh-CN'));
   }
 
-  const api = {sortAfterSaleRows, rowsForPo, rowsForSku, formatSkuLabel, skuSearchText, skuMetrics, sortSkuBatches,
+  const api = {sortAfterSaleRows, rowsForPo, rowsForSku, formatSkuLabel, formatSkuLabelHtml, skuSearchText, skuMetrics, sortSkuBatches,
     groupRowsBySku, inboundTotalForPo, aftersaleCount};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.BatchAftersaleView = api;
