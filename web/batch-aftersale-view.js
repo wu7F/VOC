@@ -11,9 +11,10 @@
 
   function formatSkuLabelHtml(sku, displayName) {
     const code = String(sku || ''), name = String(displayName || '').trim();
-    const label = name && name !== code ? name : (code || '—');
+    const hasSeparateName = !!name && name !== code;
+    const label = hasSeparateName ? name : (code || '—');
     const safe = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    return `<span class="sku-label"><span class="sku-label-name">${safe(label)}</span>${code ? `<span class="sku-label-code">${safe(code)}</span>` : ''}</span>`;
+    return `<span class="sku-label"><span class="sku-label-name">${safe(label)}</span>${hasSeparateName && code ? `<span class="sku-label-code">${safe(code)}</span>` : ''}</span>`;
   }
 
   function skuSearchText(row) {

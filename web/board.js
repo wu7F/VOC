@@ -155,9 +155,10 @@
   function renderSkuLabelHtml(sku, displayName) {
     var code = String(sku || '');
     var name = String(displayName || '').trim();
-    if (!name || name === code) name = code || '—';
+    var hasSeparateName = !!name && name !== code;
+    if (!hasSeparateName) name = code || '—';
     return '<span class="amazon-sku-label"><span class="amazon-sku-name">' + esc(name) +
-      '</span>' + (code ? '<span class="amazon-sku-code">' + esc(code) + '</span>' : '') + '</span>';
+      '</span>' + (hasSeparateName && code ? '<span class="amazon-sku-code">' + esc(code) + '</span>' : '') + '</span>';
   }
 
   function findShop(snapshot, account) {
