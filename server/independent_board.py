@@ -151,7 +151,7 @@ def _build(token, app_id, app_secret, now, http=None):
     diagnostics = []
     try:
         sales, sales_pages = _read(
-            token, SALES_TABLE, {"SKU": 1, "订单时间": 5}, http)
+            token, SALES_TABLE, {"SKU": 1, "订单号": 1, "订单时间": 5}, http)
         returns, return_pages = _read(
             token, AFTERSALE_TABLE,
             {"SKU": 1, "订单时间": 5, REASON_FIELD: 1}, http)
@@ -171,11 +171,13 @@ def _build(token, app_id, app_secret, now, http=None):
     amount_diagnostics = defaultdict(int)
     valid_months = set()
 
+    parsed_sales = []
     for rec in sales:
         fields = rec.get("fields") if isinstance(rec, dict) else {}
         fields = fields if isinstance(fields, dict) else {}
         sku, quantity, marker = _sales_sku_and_quantity(fields)
         month = _month(fields.get("订单时间"))
+        order = _text(fields.get("订单号"))
         amount_issue = None if marker else _amount_diagnostic(fields)
         if amount_issue:
             amount_diagnostics[amount_issue] += 1
@@ -187,11 +189,43 @@ def _build(token, app_id, app_secret, now, http=None):
             invalid_sales["missing_date"] += 1
         if not sku or not month:
             invalid_sales_rows += 1
+        key = (month, order, sku) if month and order and sku else None
+        parsed_sales.append({"key": key, "sku": sku, "month": month,
+                             "quantity": quantity})
+
+    # Adjacent identical order/SKU runs represent duplicate source rows. Keep
+    # one unit for a repeated run; leave separated repeats untouched and report them.
+    run_counts = defaultdict(int)
+    i = 0
+    while i < len(parsed_sales):
+        row = parsed_sales[i]
+        if not row["sku"] or not row["month"]:
+            i += 1
             continue
-        sales_counts[(sku, month)] += quantity
+        key = row["key"]
+        j = i + 1
+        if key is not None:
+            while j < len(parsed_sales) and parsed_sales[j]["key"] == key:
+                j += 1
+        run_length = j - i if key is not None else 1
+        quantity = 1 if run_length > 1 else row["quantity"]
+        sales_counts[(row["sku"], row["month"])] += quantity
         sales_units += quantity
-        sales_skus.add(sku)
-        valid_months.add(month)
+        sales_skus.add(row["sku"])
+        valid_months.add(row["month"])
+        if key is not None:
+            run_counts[key] += 1
+        i = j if key is not None else i + 1
+
+    nonconsecutive = [(key, count) for key, count in run_counts.items() if count > 1]
+    if nonconsecutive:
+        details = ["订单 %s / SKU %s（分成 %d 段）" % (key[1], key[2], count)
+                   for key, count in sorted(nonconsecutive)]
+        diagnostics.append({
+            "level": "warning", "code": "nonconsecutive_duplicate_orders",
+            "count": len(nonconsecutive),
+            "message": "同订单号和完整 SKU 的重复记录不连续，未合并：" + "；".join(details),
+        })
 
     for rec in returns:
         fields = rec.get("fields") if isinstance(rec, dict) else {}

@@ -45,6 +45,7 @@ class IndependentBoardTests(unittest.TestCase):
                                             independent_board.REASON_FIELD: 1})
                 return [{"fields": {"SKU": "S1", "订单时间": ms(2026, 11, 1),
                                     independent_board.REASON_FIELD: "破损"}}], 1
+            self.assertEqual(required, {"SKU": 1, "订单号": 1, "订单时间": 5})
             return SALES, 1
         with patch.object(independent_board, "_read", side_effect=read):
             result = independent_board._build("token", "id", "secret", self.now)
@@ -116,6 +117,37 @@ class IndependentBoardTests(unittest.TestCase):
         codes = {item["code"] for item in result["diagnostics"]}
         self.assertIn("amount_zero", codes)
         self.assertIn("amount_invalid", codes)
+
+    def test_only_consecutive_same_order_and_full_sku_rows_collapse(self):
+        sales = [
+            {"fields": {"订单号": "1264", "SKU": "白色电动", "订单金额": 499,
+                        "订单时间": ms(2026, 12, 1)}},
+            {"fields": {"订单号": "1264", "SKU": "白色电动", "订单金额": 499,
+                        "订单时间": ms(2026, 12, 1)}},
+            # Same order, distinct full SKU: this remains a separate unit.
+            {"fields": {"订单号": "1264", "SKU": "米白色电动", "订单金额": 499,
+                        "订单时间": ms(2026, 12, 1)}},
+            # The first SKU reappears after another SKU, so it is nonconsecutive
+            # and must remain counted, with a diagnostic only.
+            {"fields": {"订单号": "1264", "SKU": "白色电动", "订单金额": 499,
+                        "订单时间": ms(2026, 12, 1)}},
+        ]
+        returns = [{"fields": {"SKU": "白色电动", "订单时间": ms(2026, 12, 1),
+                               independent_board.REASON_FIELD: "破损"}}]
+        with patch.object(independent_board, "_read",
+                          side_effect=lambda _t, table_id, _r, _h:
+                          (sales if table_id == independent_board.SALES_TABLE else returns, 1)):
+            result = independent_board._build("token", "id", "secret", self.now)
+        total = result["independent"]["total"]["2026-12"]
+        self.assertEqual(total["denominator"], 3)
+        self.assertEqual((total["numerator"], total["rate"]), (1, 33.3333))
+        sku_rows = {row["sku"]: row for row in result["independent"]["sku_month"]}
+        self.assertEqual(sku_rows["白色电动"]["denominator"], 2)
+        self.assertEqual(sku_rows["米白色电动"]["denominator"], 1)
+        diag = next(item for item in result["diagnostics"]
+                    if item["code"] == "nonconsecutive_duplicate_orders")
+        self.assertEqual(diag["count"], 1)
+        self.assertIn("订单 1264 / SKU 白色电动", diag["message"])
 
 
 if __name__ == "__main__":
