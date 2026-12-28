@@ -320,7 +320,7 @@ function ok(cond, msg) {
     ok(wrapperEnd !== -1 && rightColumn !== -1 && wrapperEnd < rightColumn, 'scroll wrapper should close before right chart column');
     ok(detail.includes(longA.sku), 'long synthetic SKU value should be retained');
     ok(detail.includes(longA.display_name), 'long synthetic Chinese name should be retained');
-    ok(detail.includes('<th>SKU中文名称</th><th>SKU编码</th>'), 'matched Chinese SKU name should be the primary detail column');
+    ok(detail.includes('<th>SKU名称 / 编码</th><th>WF Part Number</th>'), 'matched Chinese SKU name and code share the primary detail column');
     ok(detail.includes('已选 SKU中文名称'), 'selected product KPI should present the paired Chinese name first');
     ok(detail.includes(longA.wf_part_number), 'long synthetic WF part number should be retained');
     ok(detail.includes('data-bind="sku-row" data-i="0"') && detail.includes('data-bind="sku-row" data-i="1"'),

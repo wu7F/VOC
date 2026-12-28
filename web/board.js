@@ -1009,14 +1009,14 @@
         fieldDetailItems: fieldDetailItems
       });
       h += '</div>';
-      h += '<div class="card"><h3>' + esc(selDisplay) + ' 月度售后率</h3>';
+      h += '<div class="card"><h3>' + renderSkuLabelHtml(selected.sku, selName) + ' 月度售后率</h3>';
       var values = months.map(function (m) {
         var rec = selected.months[m];
         return rec && rec.rate !== null && rec.rate !== undefined ? rec.rate : null;
       });
       var series = [{ name: selected.sku, color: color(0), values: values }];
       h += '<div class="chart" data-chart="rate">' +
-        renderLineChartHtml(series, months, { fmt: fmtRate, mark: months.indexOf(month), label: selDisplay + ' 月度售后率折线图' }) +
+        renderLineChartHtml(series, months, { fmt: fmtRate, mark: months.indexOf(month), label: (selName || selected.sku) + ' 月度售后率折线图' }) +
         '</div>';
       h += '<div class="product-table-wrap"><table class="product-month-table"><thead><tr><th>月份</th><th>售后记录</th><th>售后有效销量分母</th><th>售后率</th></tr></thead><tbody>';
       months.map(function (m) {

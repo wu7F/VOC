@@ -40,7 +40,7 @@ assert(allHtml.includes('2/4'), 'aggregate row shows aftersale count over sales 
 assert(!allHtml.includes('二级原因明细 / Raw detail') && !allHtml.includes('Outer carton crushed.'), 'independent page omits detailed issue section');
 assert(allHtml.includes('合计售后率') && allHtml.includes('class="rate-emphasis">20.00%</td>'), 'matrix row includes larger aggregate rate at the right edge');
 assert(allHtml.includes('表示该月没有销量'), 'legend explains months with no sales');
-assert(allHtml.indexOf('<tr><td class="n">S2</td>') < allHtml.indexOf('<tr><td class="n">S1</td>'), 'SKU rows sort by aggregate rate descending');
+assert(allHtml.indexOf('<tr><td class="n"><span class="amazon-sku-label"><span class="amazon-sku-name">S2</span>') < allHtml.indexOf('<tr><td class="n"><span class="amazon-sku-label"><span class="amazon-sku-name">S1</span>'), 'SKU rows sort by aggregate rate descending');
 assert(allHtml.includes('data-chart="rate"') && allHtml.includes('全部 SKU 月度售后率折线图'), 'independent overview adds monthly return rate chart');
 assert((allHtml.match(/data-month="2026-11"[^>]*data-value="50"/) || []).length >= 1, 'independent monthly rate chart uses existing monthly rate');
 const independentChart = allHtml.slice(allHtml.indexOf('data-chart="rate"'));
