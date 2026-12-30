@@ -370,7 +370,11 @@ async function createBoard(initialQueue = []) {
     assert(board.elements['stale-banner'].innerHTML.length > 0, 'Stale banner should be visible');
     passed++;
 
-    assert(board.fetchLog.every(url => url === '/api/bitable/board' || url === '/api/bitable/board?refresh=1' || url === '/api/bitable/independent'), 'Board uses read-only board endpoints');
+    assert(board.fetchLog.every(url => [
+      '/api/bitable/board', '/api/bitable/board?refresh=1', '/api/bitable/wayfair',
+      '/api/bitable/walmart', '/api/bitable/independent', '/api/batch-aftersale',
+      '/api/batch-aftersale/status'
+    ].includes(url)), 'Board only preloads existing board and batch read endpoints');
     console.log(JSON.stringify({ synthetic_only: true, passed }));
   } catch (err) {
     console.error(err);

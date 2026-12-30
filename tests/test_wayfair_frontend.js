@@ -100,10 +100,16 @@ async function harness() {
   assert.equal(JSON.stringify(snap), original, 'render不得修改来源快照');
 
   const h = await harness();
-  assert.ok(h.calls.every(x => !x.includes('wayfair')), '初始Amazon不应读取Wayfair');
-  const slowWf = deferred(); h.pending.Wayfair.push(slowWf.promise);
+  assert.deepEqual(h.calls.slice(0, 6), [
+    '/api/bitable/board', '/api/bitable/wayfair', '/api/bitable/walmart',
+    '/api/bitable/independent', '/api/batch-aftersale', '/api/batch-aftersale/status'
+  ], '进入页面后依次预加载各板块和批次只读结果');
+  const readsBeforeNav = h.calls.length;
   await h.click({'data-bind': 'nav', 'data-view': 'Wayfair'});
-  assert.ok(!h.main().includes('xingshan_US'), 'WF加载中不能挂Amazon旧数据');
+  assert.ok(h.main().includes('Wayfair玺家') && !h.main().includes('xingshan_US'), '切换到已预加载的Wayfair应直接显示缓存');
+  assert.equal(h.calls.length, readsBeforeNav, '切换到已加载板块不应再次读取');
+  const slowWf = deferred(); h.pending.Wayfair.push(slowWf.promise);
+  await h.click({'data-bind': 'action', 'data-action': 'refresh'});
   await h.click({'data-bind': 'nav', 'data-view': 'Team 1'});
   slowWf.resolve(reply(fixture())); await flush();
   assert.ok(h.main().includes('xingshan_US') && !h.main().includes('Wayfair玺家'), '过期WF响应不能覆盖Amazon');
@@ -132,13 +138,15 @@ async function harness() {
   await h.click({'data-bind': 'nav', 'data-view': 'Independent'}); h.interval(); await flush();
   assert.ok(h.main().includes('SHOPIFY 尚未接入'));
   assert.ok(!h.main().includes('数据诊断'), 'SHOPIFY 占位不应附带Amazon诊断');
-  assert.equal(h.calls.length, before + 2, 'SHOPIFY 导航和轮询应只读原有接口');
+  assert.equal(h.calls.length, before + 2, '预加载响应平台不匹配时导航重试，轮询仍检查当前板块');
   await h.click({'data-bind': 'nav', 'data-view': 'Team 2'});
   assert.ok(!h.main().includes('data-mode="product"'), 'Team页仍无产品×月份切换');
 
   const firstFail = await harness();
-  firstFail.pending.Wayfair.push(Promise.resolve(reply({ok: false, error: 'NO_WF_ACCESS'})));
+  firstFail.pending.Wayfair.push(Promise.resolve({ok: false, status: 500, json: async () => ({error: 'NO_WF_ACCESS'})}));
   await firstFail.click({'data-bind': 'nav', 'data-view': 'Wayfair'});
-  assert.ok(!firstFail.main().includes('xingshan_US') && firstFail.main().includes('NO_WF_ACCESS'));
+  await firstFail.click({'data-bind': 'action', 'data-action': 'refresh'});
+  assert.ok(!firstFail.main().includes('xingshan_US') && firstFail.main().includes('Wayfair玺家'));
+  assert.ok(firstFail.elements['stale-banner'].innerHTML.includes('NO_WF_ACCESS'), '读取失败只提示在该板块并保留最近成功快照');
   console.log('Wayfair render, missing/zero, reason shares, escaping, month axes and platform request/cache isolation passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

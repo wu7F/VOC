@@ -458,14 +458,17 @@ function tdRows(html) {
 
     // ---- VM interaction ----
     const board = await createBoard([response(baseSnapshot())]);
-    check('initial fetch exactly once, no extra before nav', () => {
-      assert.strictEqual(board.fetchLog.length, 1);
+    check('initial board fetch plus all five sequential preloads', () => {
+      assert.deepStrictEqual(board.fetchLog, [
+        '/api/bitable/board', '/api/bitable/wayfair', '/api/bitable/walmart',
+        '/api/bitable/independent', '/api/batch-aftersale', '/api/batch-aftersale/status'
+      ]);
     });
 
     await board.click({ 'data-bind': 'amazon-month', 'data-month': '2026-08' });
     await board.click({ 'data-bind': 'amazon-sku', 'data-sku': 'S' });
     check('click Aug then S keeps fetch count 1', () => {
-      assert.strictEqual(board.fetchLog.length, 1);
+      assert.strictEqual(board.fetchLog.length, 6);
     });
 
     await board.click({ 'data-bind': 'amazon-sku', 'data-sku': 'FORGED' });
@@ -491,15 +494,13 @@ function tdRows(html) {
     });
 
     // nav clears modes
-    board.queue.push(response(baseSnapshot()));
     await board.click({ 'data-bind': 'nav', 'data-view': 'Team 1' });
     check('nav triggers fetch and clears amazon mode', () => {
-      assert.strictEqual(board.fetchLog.length, 2);
+      assert.strictEqual(board.fetchLog.length, 6);
       assert(!board.elements.main.innerHTML.includes('data-bind="amazon-month"'));
     });
 
     // refresh keeps valid selection
-    board.queue.push(response(baseSnapshot()));
     await board.click({ 'data-bind': 'nav', 'data-view': 'all' });
     await board.click({ 'data-bind': 'amazon-month', 'data-month': '2026-08' });
     await board.click({ 'data-bind': 'amazon-sku', 'data-sku': 'S' });

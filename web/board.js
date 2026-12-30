@@ -2394,13 +2394,13 @@
       });
     }
 
-    function fetchAmazon(refresh) {
+    function fetchAmazon(refresh, allowInactive) {
       var seq = ++state.fetchSeq;
-      fetch(refresh ? '/api/bitable/board?refresh=1' : '/api/bitable/board')
+      return fetch(refresh ? '/api/bitable/board?refresh=1' : '/api/bitable/board')
         .then(handleResponse)
         .then(function (snap) {
           if (seq !== state.fetchSeq) return;
-          if (state.view === 'Wayfair' || state.view === 'Independent') return;
+          if (!allowInactive && (state.view === 'Wayfair' || state.view === 'Independent' || state.view === 'Walmart')) return;
           validateSnapshotShape(snap);
           if (snap.platform && snap.platform !== 'Amazon') {
             var amazonError = { message: '平台数据不匹配：仅能接入Amazon数据' };
@@ -2408,7 +2408,7 @@
               amazonError.last_success_at = state.snapshot.last_success_at || state.snapshot.fetched_at;
             }
             state.error = amazonError;
-            render();
+            if (state.view === 'all' || state.view.indexOf('Team ') === 0) render();
             return;
           }
           state.snapshot = snap;
@@ -2440,27 +2440,27 @@
           } else {
             state.error = null;
           }
-          render();
+          if (state.view === 'all' || state.view.indexOf('Team ') === 0) render();
         })
         .catch(function (err) {
           if (seq !== state.fetchSeq) return;
-          if (state.view === 'Wayfair' || state.view === 'Independent') return;
+          if (!allowInactive && (state.view === 'Wayfair' || state.view === 'Independent' || state.view === 'Walmart')) return;
           var errorObj = { message: (err && err.message) ? err.message : String(err) };
           if (state.snapshot) {
             errorObj.last_success_at = state.snapshot.last_success_at || state.snapshot.fetched_at;
           }
           state.error = errorObj;
-          render();
+          if (state.view === 'all' || state.view.indexOf('Team ') === 0) render();
         });
     }
 
-    function fetchWayfair(refresh) {
+    function fetchWayfair(refresh, allowInactive) {
       var seq = ++state.fetchSeq;
-      fetch(refresh ? '/api/bitable/wayfair?refresh=1' : '/api/bitable/wayfair')
+      return fetch(refresh ? '/api/bitable/wayfair?refresh=1' : '/api/bitable/wayfair')
         .then(handleResponse)
         .then(function (snap) {
           if (seq !== state.fetchSeq) return;
-          if (state.view !== 'Wayfair') return;
+          if (!allowInactive && state.view !== 'Wayfair') return;
           validateSnapshotShape(snap);
           if (snap.platform !== 'Wayfair') {
             var wayfairError = { message: '平台数据不匹配：仅能接入Wayfair数据' };
@@ -2468,7 +2468,7 @@
               wayfairError.last_success_at = state.wayfairSnapshot.last_success_at || state.wayfairSnapshot.fetched_at;
             }
             state.wayfairError = wayfairError;
-            render();
+            if (state.view === 'Wayfair') render();
             return;
           }
           state.wayfairSnapshot = snap;
@@ -2487,26 +2487,26 @@
           } else {
             state.wayfairError = null;
           }
-          render();
+          if (state.view === 'Wayfair') render();
         })
         .catch(function (err) {
           if (seq !== state.fetchSeq) return;
-          if (state.view !== 'Wayfair') return;
+          if (!allowInactive && state.view !== 'Wayfair') return;
           var errorObj = { message: (err && err.message) ? err.message : String(err) };
           if (state.wayfairSnapshot) {
             errorObj.last_success_at = state.wayfairSnapshot.last_success_at || state.wayfairSnapshot.fetched_at;
           }
           state.wayfairError = errorObj;
-          render();
+          if (state.view === 'Wayfair') render();
         });
     }
 
-    function fetchIndependent(refresh) {
+    function fetchIndependent(refresh, allowInactive) {
       var seq = ++state.fetchSeq;
-      fetch(refresh ? '/api/bitable/independent?refresh=1' : '/api/bitable/independent')
+      return fetch(refresh ? '/api/bitable/independent?refresh=1' : '/api/bitable/independent')
         .then(handleResponse)
         .then(function (snap) {
-          if (seq !== state.fetchSeq || state.view !== 'Independent') return;
+          if (seq !== state.fetchSeq || (!allowInactive && state.view !== 'Independent')) return;
           if (snap.platform !== 'Independent') throw new Error('SHOPIFY 尚未接入：平台数据不匹配');
           if (snap.ok !== true) throw new Error('SHOPIFY 尚未接入：' + (snap.error || 'SHOPIFY 数据状态异常'));
           state.independentSnapshot = snap;
@@ -2514,39 +2514,105 @@
             message: snap.error || '数据已过期，显示上次成功数据',
             last_success_at: snap.last_success_at || snap.fetched_at || null
           } : null;
-          render();
+          if (state.view === 'Independent') render();
         })
         .catch(function (err) {
-          if (seq !== state.fetchSeq || state.view !== 'Independent') return;
+          if (seq !== state.fetchSeq || (!allowInactive && state.view !== 'Independent')) return;
           var message = (err && err.message) ? err.message : '数据读取失败';
           if (message.indexOf('SHOPIFY') < 0) message = 'SHOPIFY 尚未接入：' + message;
           state.independentError = { message: message };
-          render();
+          if (state.view === 'Independent') render();
         });
     }
 
-    function fetchWalmart(refresh) {
+    function fetchWalmart(refresh, allowInactive) {
       var seq = ++state.fetchSeq;
-      fetch(refresh ? '/api/bitable/walmart?refresh=1' : '/api/bitable/walmart')
+      return fetch(refresh ? '/api/bitable/walmart?refresh=1' : '/api/bitable/walmart')
         .then(handleResponse).then(function (snap) {
-          if (seq !== state.fetchSeq || state.view !== 'Walmart') return;
+          if (seq !== state.fetchSeq || (!allowInactive && state.view !== 'Walmart')) return;
           if (snap.platform !== 'Walmart') throw new Error('WALMART 平台数据不匹配');
           if (snap.ok !== true) throw new Error(snap.error || 'WALMART 数据状态异常');
           state.walmartSnapshot = snap;
           state.walmartError = snap.stale || snap.error ? {message:snap.error || '数据已过期',last_success_at:snap.last_success_at || snap.fetched_at} : null;
-          render();
+          if (state.view === 'Walmart') render();
         }).catch(function (err) {
-          if (seq !== state.fetchSeq || state.view !== 'Walmart') return;
+          if (seq !== state.fetchSeq || (!allowInactive && state.view !== 'Walmart')) return;
           state.walmartError = {message:(err && err.message) || 'WALMART 数据读取失败'};
-          render();
+          if (state.view === 'Walmart') render();
         });
     }
 
-    function fetchActive(refresh) {
-      if (state.view === 'Wayfair') return fetchWayfair(refresh);
-      if (state.view === 'Independent') return fetchIndependent(refresh);
-      if (state.view === 'Walmart') return fetchWalmart(refresh);
-      return fetchAmazon(refresh);
+    function fetchView(view, refresh, allowInactive) {
+      if (view === 'Wayfair') return fetchWayfair(refresh, allowInactive);
+      if (view === 'Independent') return fetchIndependent(refresh, allowInactive);
+      if (view === 'Walmart') return fetchWalmart(refresh, allowInactive);
+      return fetchAmazon(refresh, allowInactive);
+    }
+
+    var readQueue = [];
+    var activeRead = null;
+    function queueRead(key, runner, background) {
+      if (activeRead && activeRead.key === key && !background) return activeRead.promise;
+      var queued = readQueue.find(function (job) { return job.key === key; });
+      if (queued) {
+        if (!background) {
+          readQueue = readQueue.filter(function (job) { return job !== queued; });
+          readQueue.unshift(queued);
+        }
+        return queued.promise;
+      }
+      var resolveJob;
+      var job = { key: key, runner: runner, promise: new Promise(function (resolve) { resolveJob = resolve; }) };
+      job.resolve = resolveJob;
+      if (background) readQueue.push(job); else readQueue.unshift(job);
+      pumpReads();
+      return job.promise;
+    }
+
+    function pumpReads() {
+      if (activeRead || !readQueue.length) return;
+      activeRead = readQueue.shift();
+      Promise.resolve().then(activeRead.runner).catch(function () {}).then(function () {
+        var done = activeRead;
+        activeRead = null;
+        done.resolve();
+        pumpReads();
+      });
+    }
+
+    function snapshotFor(view) {
+      if (view === 'Wayfair') return state.wayfairSnapshot;
+      if (view === 'Independent') return state.independentSnapshot;
+      if (view === 'Walmart') return state.walmartSnapshot;
+      return state.snapshot;
+    }
+
+    function fetchActive(refresh, force) {
+      var view = state.view;
+      if (!refresh && !force && snapshotFor(view)) return Promise.resolve(snapshotFor(view));
+      var key = 'board:' + view + (refresh ? ':refresh' : '');
+      return queueRead(key, function () { return fetchView(view, refresh, true); }, false);
+    }
+
+    function preloadBatchRead(path) {
+      return queueRead('batch:' + path, function () {
+        return fetch(path, { cache: 'no-store' }).then(handleResponse).catch(function () {});
+      }, true);
+    }
+
+    function preloadSections() {
+      var order = ['Wayfair', 'Walmart', 'Independent'];
+      var chain = Promise.resolve();
+      order.forEach(function (view) {
+        chain = chain.then(function () {
+          if (!snapshotFor(view)) return queueRead('board:' + view, function () {
+            return fetchView(view, false, true);
+          }, true);
+        });
+      });
+      chain = chain.then(function () { return preloadBatchRead('/api/batch-aftersale'); });
+      chain = chain.then(function () { return preloadBatchRead('/api/batch-aftersale/status'); });
+      return chain;
     }
 
     document.addEventListener('input', function (e) {
@@ -2763,8 +2829,9 @@
     });
 
     fetchActive(false);
+    preloadSections();
     setInterval(function () {
-      if (!document.hidden) fetchActive(false);
+      if (!document.hidden) fetchActive(false, true);
     }, 30000);
   }
 

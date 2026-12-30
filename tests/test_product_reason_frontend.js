@@ -173,7 +173,11 @@ async function interaction() {
   const summaryClick={...event(),target:{closest:()=>null}}; handlers.click(summaryClick);
   assert(!summaryClick.prevented,'Secondary details native toggle must not be cancelled');
   passed++; console.log('PASS actual touch pin, second month, close, focus, Escape and native details events');
-  assert(reads.every(url=>url==='/api/bitable/board' || url==='/api/bitable/board?refresh=1'));
+  assert(reads.every(url=>[
+    '/api/bitable/board', '/api/bitable/board?refresh=1', '/api/bitable/wayfair',
+    '/api/bitable/walmart', '/api/bitable/independent', '/api/batch-aftersale',
+    '/api/batch-aftersale/status'
+  ].includes(url)));
   passed++;
   console.log('PASS actual navigation events and readonly endpoint');
 }
