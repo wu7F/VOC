@@ -2127,6 +2127,38 @@
       walmartSku: null,
       fetchSeq: 0
     };
+    var sessionCacheKey = 'voc-board-snapshots-v1';
+    function restoreSessionSnapshots() {
+      try {
+        if (typeof sessionStorage === 'undefined') return;
+        var saved = JSON.parse(sessionStorage.getItem(sessionCacheKey) || '{}');
+        state.snapshot = saved.amazon || null;
+        state.wayfairSnapshot = saved.wayfair || null;
+        state.walmartSnapshot = saved.walmart || null;
+        state.independentSnapshot = saved.independent || null;
+        function staleError(snapshot) {
+          return snapshot && (snapshot.stale || snapshot.error) ? {
+            message: snapshot.error || '数据已过期，显示上次成功数据',
+            last_success_at: snapshot.last_success_at || snapshot.fetched_at || null
+          } : null;
+        }
+        state.error = staleError(state.snapshot);
+        state.wayfairError = staleError(state.wayfairSnapshot);
+        state.walmartError = staleError(state.walmartSnapshot);
+        state.independentError = staleError(state.independentSnapshot);
+      } catch (_) {}
+    }
+    function saveSessionSnapshots() {
+      try {
+        if (typeof sessionStorage === 'undefined') return;
+        sessionStorage.setItem(sessionCacheKey, JSON.stringify({
+          amazon: state.snapshot,
+          wayfair: state.wayfairSnapshot,
+          walmart: state.walmartSnapshot,
+          independent: state.independentSnapshot
+        }));
+      } catch (_) {}
+    }
     var navEl = document.getElementById('nav');
     var mainEl = document.getElementById('main');
     var bannerEl = document.getElementById('banner');
@@ -2412,6 +2444,7 @@
             return;
           }
           state.snapshot = snap;
+          saveSessionSnapshots();
           reconcileSelectedSku(snap, state);
           if (state.amazonMonth && (!Array.isArray(snap.months) || snap.months.indexOf(state.amazonMonth) < 0)) {
             state.amazonMonth = null;
@@ -2472,6 +2505,7 @@
             return;
           }
           state.wayfairSnapshot = snap;
+          saveSessionSnapshots();
           reconcileSelectedSku(snap, state);
           if (!state.shop && !state.selectedSku && snap.teams.length) {
             var firstShop = snap.teams[0].shops && snap.teams[0].shops[0];
@@ -2510,6 +2544,7 @@
           if (snap.platform !== 'Independent') throw new Error('SHOPIFY 尚未接入：平台数据不匹配');
           if (snap.ok !== true) throw new Error('SHOPIFY 尚未接入：' + (snap.error || 'SHOPIFY 数据状态异常'));
           state.independentSnapshot = snap;
+          saveSessionSnapshots();
           state.independentError = snap.stale || snap.error ? {
             message: snap.error || '数据已过期，显示上次成功数据',
             last_success_at: snap.last_success_at || snap.fetched_at || null
@@ -2533,6 +2568,7 @@
           if (snap.platform !== 'Walmart') throw new Error('WALMART 平台数据不匹配');
           if (snap.ok !== true) throw new Error(snap.error || 'WALMART 数据状态异常');
           state.walmartSnapshot = snap;
+          saveSessionSnapshots();
           state.walmartError = snap.stale || snap.error ? {message:snap.error || '数据已过期',last_success_at:snap.last_success_at || snap.fetched_at} : null;
           if (state.view === 'Walmart') render();
         }).catch(function (err) {
@@ -2828,11 +2864,10 @@
       }
     });
 
+    restoreSessionSnapshots();
+    render();
     fetchActive(false);
     preloadSections();
-    setInterval(function () {
-      if (!document.hidden) fetchActive(false, true);
-    }, 30000);
   }
 
   if (typeof document !== 'undefined') {

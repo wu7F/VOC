@@ -126,7 +126,7 @@ function baseSnapshot() {
 // ---------------------------------------------------------------------------
 // VM harness
 // ---------------------------------------------------------------------------
-async function createBoard(initialQueue) {
+async function createBoard(initialQueue, storage = {}) {
   const elements = {};
   for (const key of ['nav', 'main', 'banner', 'stale-banner']) {
     elements[key] = { innerHTML: '', querySelectorAll: () => [] };
@@ -142,6 +142,10 @@ async function createBoard(initialQueue) {
       addEventListener: (name, handler) => { handlers[name] = handler; }
     },
     fetch: url => { fetchLog.push(url); return Promise.resolve(queue.shift()); },
+    sessionStorage: {
+      getItem: key => storage[key] || null,
+      setItem: (key, value) => { storage[key] = value; }
+    },
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
     clearInterval: () => {},
     module: { exports: {} }
@@ -465,6 +469,13 @@ function tdRows(html) {
       ]);
     });
 
+    const sessionStorageMock = {};
+    const firstVisit = await createBoard([response(baseSnapshot())], sessionStorageMock);
+    assert(sessionStorageMock['voc-board-snapshots-v1'], 'successful snapshots persist for this tab session');
+    const returnedVisit = await createBoard([response(baseSnapshot())], sessionStorageMock);
+    assert(!returnedVisit.fetchLog.includes('/api/bitable/board'), 'returning to the board reuses its loaded Amazon snapshot');
+    assert(returnedVisit.elements.main.innerHTML.includes('amazon-total'));
+
     await board.click({ 'data-bind': 'amazon-month', 'data-month': '2026-08' });
     await board.click({ 'data-bind': 'amazon-sku', 'data-sku': 'S' });
     check('click Aug then S keeps fetch count 1', () => {
@@ -548,15 +559,9 @@ function tdRows(html) {
 
     await board.click({ 'data-bind': 'amazon-month', 'data-month': '2026-08' });
     await board.click({ 'data-bind': 'amazon-sku', 'data-sku': 'S' });
-    const iv = board.intervals.find(i => i.ms === 30000);
-    assert(iv, 'interval 30000 registered');
-    const countBeforePoll = board.fetchLog.length;
-    board.queue.push(response(baseSnapshot()));
-    board.document.hidden = false;
-    iv.fn();
-    await flush();
-    check('visible polling preserves eligible SKU selection', () => {
-      assert.strictEqual(board.fetchLog.length, countBeforePoll + 1);
+    const countBeforeNoRefresh = board.fetchLog.length;
+    check('loaded board does not poll or reread without explicit refresh', () => {
+      assert.strictEqual(board.fetchLog.length, countBeforeNoRefresh);
       assert(board.elements.main.innerHTML.includes('data-chart="rate"'));
     });
     await board.click({ 'data-bind': 'matrix-mode', 'data-mode': 'product' });

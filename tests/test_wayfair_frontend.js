@@ -132,13 +132,11 @@ async function harness() {
   h.pending.Wayfair.push(Promise.resolve(reply(fixture('Amazon'))));
   await h.click({'data-bind': 'action', 'data-action': 'refresh'});
   assert.ok(h.main().includes('Wayfair玺家') && !h.main().includes('xingshan_US'), 'Wayfair接口返回错误平台必须拒绝并保留同平台快照');
-  h.interval(); await flush();
-  assert.ok(h.calls.at(-1).startsWith('/api/bitable/wayfair'), '轮询仅读活跃平台');
   const before = h.calls.length;
-  await h.click({'data-bind': 'nav', 'data-view': 'Independent'}); h.interval(); await flush();
+  await h.click({'data-bind': 'nav', 'data-view': 'Independent'});
   assert.ok(h.main().includes('SHOPIFY 尚未接入'));
   assert.ok(!h.main().includes('数据诊断'), 'SHOPIFY 占位不应附带Amazon诊断');
-  assert.equal(h.calls.length, before + 2, '预加载响应平台不匹配时导航重试，轮询仍检查当前板块');
+  assert.equal(h.calls.length, before + 1, '预加载响应平台不匹配时，导航只重试当前板块一次');
   await h.click({'data-bind': 'nav', 'data-view': 'Team 2'});
   assert.ok(!h.main().includes('data-mode="product"'), 'Team页仍无产品×月份切换');
 
